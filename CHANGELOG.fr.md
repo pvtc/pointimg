@@ -53,6 +53,17 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Le README et la documentation d'architecture correspondent maintenant aux
   vraies exigences GTK (4.14+ / libadwaita 1.5+), aux versions egui/rfd, à la
   couverture des architectures Linux et au comportement SVG/dithering.
+- **Durcissement de la CI** : le workflow s'exécute avec un `GITHUB_TOKEN` en
+  lecture seule, annule les runs obsolètes sur la même ref, borne chaque job
+  avec `timeout-minutes` et épingle les runners Ubuntu sur 24.04 —
+  `ubuntu-latest` passant à 26.04 a renommé l'ICD lavapipe de Mesa et cassé le
+  job GPU. Le job `docs` échoue désormais sur les avertissements rustdoc
+  (`-D warnings`).
+- **Passe de densité GPU** : l'instance, le device et le pipeline de calcul wgpu
+  sont créés une seule fois puis mis en cache au lieu d'être reconstruits à
+  chaque recalcul d'aperçu. `gpu_available()` vérifie maintenant qu'un device
+  peut réellement être créé, et le build `gpu` autonome est linté sur les trois
+  OS ; un test de régression vérifie qu'au moins un backend wgpu est compilé.
 
 ### Ajouté
 

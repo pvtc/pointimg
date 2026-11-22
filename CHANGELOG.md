@@ -48,6 +48,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README and architecture docs now match the actual GTK requirement (4.14+ /
   libadwaita 1.5+), the egui/rfd versions, the Linux architecture coverage and
   the SVG/dithering behaviour.
+- **CI hardening**: the workflow runs with a read-only `GITHUB_TOKEN`, cancels
+  superseded runs on the same ref, bounds every job with `timeout-minutes` and
+  pins Ubuntu runners to 24.04 — `ubuntu-latest` moving to 26.04 renamed Mesa's
+  lavapipe ICD and broke the GPU job. The `docs` job now fails on rustdoc
+  warnings (`-D warnings`).
+- **GPU density pass**: the wgpu instance, device and compute pipeline are
+  created once and cached instead of being rebuilt on every preview recompute.
+  `gpu_available()` now checks that a device can actually be created, and the
+  standalone `gpu` build is linted on all three OSes; a regression test asserts
+  that at least one wgpu backend was compiled.
 
 ### Added
 

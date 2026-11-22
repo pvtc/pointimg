@@ -66,7 +66,7 @@ pointimg/
 | `log` / `env_logger` | Journalisation (`-v`/`-vv`/`-q`, `RUST_LOG`)                        |
 | `eframe 0.37`        | Framework egui (backend wgpu) — *feature-gated* `gui`               |
 | `egui 0.37`          | Widgets GUI en mode immédiat — *feature-gated* `gui`                |
-| `wgpu 30`            | Backend GPU (Vulkan + GL en fallback) — *feature-gated* `gui`/`gpu` |
+| `wgpu 30`            | Backend GPU (Vulkan/Metal/DX12) — *feature-gated* `gui`/`gpu`       |
 | `rfd 0.18`           | Boîtes de dialogue fichier natives — *feature-gated* `gui`          |
 | `gtk4 0.11`          | Bindings GTK4 — *feature-gated* `gtk`                               |
 | `libadwaita 0.9`     | Widgets libadwaita — *feature-gated* `gtk`                          |
@@ -891,21 +891,31 @@ push/PR sur `main` :
 - **fmt** — `cargo fmt --check`
 - **clippy** — matrice `ubuntu/macos/windows`,
   `cargo clippy --features gui,gpu,avif --all-targets -- -D warnings` +
-  `--no-default-features --all-targets` (couverture CLI seule)
+  `--no-default-features --all-targets` (CLI seule) et
+  `--no-default-features --features gpu` (build GPU autonome, qui ne peut pas
+  hériter des backends wgpu via `egui-wgpu`)
 - **test** — matrice `ubuntu/macos/windows`,
   `cargo test --features gui,gpu,avif --locked` + `cargo test --locked`
   (bibliothèque + CLI)
-- **gpu** — adaptateur logiciel lavapipe, parité CPU/GPU de la densité
+- **gpu** — adaptateur logiciel lavapipe (ICD résolu à l'exécution plutôt
+  qu'un nom de fichier codé en dur), parité CPU/GPU de la densité ; le test
+  échoue au lieu de sauter quand aucun adaptateur n'est trouvé
 - **msrv** — `cargo +1.100 check --features gui,gpu,avif --locked` (et `stable`)
 - **build** — `cargo build --release --features gui,gpu,avif`
 - **gtk** — Linux uniquement, installe `libgtk-4-dev`/`libadwaita-1-dev`,
   clippy + build release de `pointimg-gtk`
 - **packaging** — `desktop-file-validate`, `appstreamcli validate --no-net` et
   `flatpak-builder --show-manifest`
-- **docs** — `cargo doc --no-deps --features gui,gpu,avif` avec `--cfg docsrs`
+- **docs** — `cargo doc --no-deps --features gui,gpu,avif` avec
+  `--cfg docsrs -D warnings`
 - **audit** — `cargo audit` (+ workflow planifié)
 - **deny** — `cargo deny check`
 - **fuzz-build** — smoke tests nightly `cargo fuzz` (100 runs par cible)
 
-`gtk` est volontairement exclu de `--all-features` partout : GTK4 et
-libadwaita ne sont pas disponibles sur tous les runners ni sur docs.rs.
+Le workflow s'exécute avec un `GITHUB_TOKEN` en lecture seule, annule les runs
+devenus obsolètes sur la même ref, borne chaque job avec `timeout-minutes` et
+épingle les runners Ubuntu sur 24.04 (`ubuntu-latest` est passé à 26.04 en
+renommant l'ICD lavapipe de Mesa).
+
+`gtk` est volontairement exclu de `--all-features` partout : GTK4 et libadwaita
+ne sont pas disponibles sur tous les runners ni sur docs.rs.

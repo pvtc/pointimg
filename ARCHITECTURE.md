@@ -136,7 +136,7 @@ pointimg/
 | `log` / `env_logger` | Logging (`-v`/`-vv`/`-q`, `RUST_LOG`)                            |
 | `eframe 0.37`        | egui framework (wgpu backend) — *feature-gated* `gui`            |
 | `egui 0.37`          | Immediate-mode GUI widgets — *feature-gated* `gui`               |
-| `wgpu 30`            | GPU backend (Vulkan + GL fallback) — *feature-gated* `gui`/`gpu` |
+| `wgpu 30`            | GPU backend (Vulkan/Metal/DX12) — *feature-gated* `gui`/`gpu`    |
 | `rfd 0.18`           | Native file dialogs — *feature-gated* `gui`                      |
 | `gtk4 0.11`          | GTK4 bindings — *feature-gated* `gtk`                            |
 | `libadwaita 0.9`     | libadwaita widgets — *feature-gated* `gtk`                       |
@@ -161,11 +161,15 @@ real GPU compute path, not a CPU thread wrapper.
 
 The shader uses centered deltas (`x - reference_pixel`) rather than
 `E[x²] - E[x]²` on raw 8-bit values to avoid f32 cancellation on uniform
-mid-gray images. A global mutex serializes device creation/readback because
-some native drivers are not safe when several test threads create devices at
-once. The default remains the exact CPU summed-area-table implementation:
-without `POINTIMG_GPU=1`, or when no adapter/device/readback is available, the
-function returns to the CPU path automatically.
+mid-gray images. The compute instance only enables the primary wgpu backends
+(Vulkan, Metal, DX12): the GL backend stays available to the GUI for
+presentation, but some drivers expose a GL adapter that cannot create a compute
+device. The instance, device and compute pipeline are created once and cached;
+a global mutex serializes driver access, and a lost device is dropped so the
+next computation recreates it. The default remains the exact CPU
+summed-area-table implementation: without `POINTIMG_GPU=1`, or when no
+adapter/device/readback is available, the function returns to the CPU path
+automatically.
 
 > **Feature-gating:** GUI dependencies are behind the `gui` and `gtk` features,
 > both **off by default**, so the library and CLI stay light. Build the egui
@@ -1200,22 +1204,30 @@ push/PR to `main`:
 - **fmt** — `cargo fmt --check`
 - **clippy** — matrix `ubuntu/macos/windows`,
   `cargo clippy --features gui,gpu,avif --all-targets -- -D warnings` plus
-  `--no-default-features --all-targets` (CLI-only coverage)
+  `--no-default-features --all-targets` (CLI-only) and
+  `--no-default-features --features gpu` (standalone GPU build, which cannot
+  inherit wgpu backends from `egui-wgpu`)
 - **test** — matrix `ubuntu/macos/windows`, `cargo test --features gui,gpu,avif --locked`
   plus `cargo test --locked` (library + CLI)
-- **gpu** — lavapipe software adapter, CPU/GPU density parity
+- **gpu** — lavapipe software adapter (ICD resolved at runtime instead of a
+  hardcoded filename), CPU/GPU density parity; the test fails rather than
+  skipping when no adapter is found
 - **msrv** — `cargo +1.100 check --features gui,gpu,avif --locked` (and `stable`)
 - **build** — `cargo build --release --features gui,gpu,avif`
 - **gtk** — Linux-only, installs `libgtk-4-dev`/`libadwaita-1-dev`, clippy +
   release build of `pointimg-gtk`
 - **packaging** — `desktop-file-validate`, `appstreamcli validate --no-net` and
   `flatpak-builder --show-manifest`
-- **docs** — `cargo doc --no-deps --features gui,gpu,avif` with `--cfg docsrs`
+- **docs** — `cargo doc --no-deps --features gui,gpu,avif` with
+  `--cfg docsrs -D warnings`
 - **audit** — `cargo audit` (scheduled workflow too)
 - **deny** — `cargo deny check`
 - **fuzz-build** — nightly `cargo fuzz` smoke runs (100 runs per target)
 
-`gtk` is deliberately excluded from `--all-features` everywhere: GTK4 and
+The workflow itself runs with a read-only `GITHUB_TOKEN`, cancels superseded
+runs on the same ref, bounds every job with `timeout-minutes`, and pins Ubuntu
+runners to 24.04 (`ubuntu-latest` moved to 26.04 and renamed Mesa's lavapipe
+ICD). `gtk` is deliberately excluded from `--all-features` everywhere: GTK4 and
 libadwaita are not available on all runners nor on docs.rs.
 
 All Rust jobs use `Swatinem/rust-cache@v2` for dependency caching.

@@ -6,13 +6,26 @@ on:
   pull_request:
     branches: [main]
 
+# A new push on a branch makes the previous run obsolete.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The pipeline only needs to read the repository.
+permissions:
+  contents: read
+
+# Ubuntu runners are pinned to the 24.04 LTS: `ubuntu-latest` moving to 26.04
+# renamed Mesa's lavapipe ICD and broke the GPU job. macOS and Windows keep
+# `-latest`; neither has shown that kind of path churn.
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   fmt:
     name: Formatting
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -24,8 +37,9 @@ jobs:
     name: Clippy
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -39,13 +53,18 @@ jobs:
       # Coverage of the CLI-only build (no GUI dependencies).
       - name: Clippy (CLI-only)
         run: cargo clippy --no-default-features --all-targets -- -D warnings
+      # The standalone GPU build cannot inherit wgpu backends from egui-wgpu,
+      # so its backend features are checked on every platform.
+      - name: Clippy (GPU-only)
+        run: cargo clippy --no-default-features --features gpu --all-targets -- -D warnings
 
   test:
     name: Test
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -57,7 +76,8 @@ jobs:
 
   gpu:
     name: GPU parity (lavapipe)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -75,7 +95,7 @@ jobs:
           # Force the software rasterizer. The lavapipe ICD was renamed from
           # `lvp_icd.x86_64.json` to `lvp_icd.json` in newer Mesa packages, so
           # resolve it instead of hardcoding a name that may not exist on
-          # `ubuntu-latest`.
+          # `ubuntu-24.04`.
           ls -l /usr/share/vulkan/icd.d/
           icd=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -n 1)
           test -n "$icd" || { echo "lavapipe ICD not found" >&2; exit 1; }
@@ -87,7 +107,8 @@ jobs:
 
   msrv:
     name: MSRV (${{ matrix.toolchain }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     strategy:
       matrix:
         toolchain: ["1.100", stable]
@@ -101,7 +122,8 @@ jobs:
 
   build:
     name: Build (release)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -110,7 +132,8 @@ jobs:
 
   gtk:
     name: GTK4 GUI (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -130,7 +153,8 @@ jobs:
 
   packaging:
     name: Packaging metadata
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Install validators
@@ -151,7 +175,8 @@ jobs:
 
   i18n:
     name: Translations
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       # `msgfmt` is used when available: the committed .mo must be reproduced
@@ -172,9 +197,10 @@ jobs:
 
   docs:
     name: Docs
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
-      RUSTDOCFLAGS: --cfg docsrs
+      RUSTDOCFLAGS: --cfg docsrs -D warnings
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -185,7 +211,8 @@ jobs:
 
   audit:
     name: Security audit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-audit
@@ -193,7 +220,8 @@ jobs:
 
   deny:
     name: Licenses and sources
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cargo-deny
@@ -201,7 +229,8 @@ jobs:
 
   fuzz-build:
     name: Fuzz smoke tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     # cargo-fuzz needs nightly (sanitizer coverage). The stable
     # `rust-toolchain.toml` at the root would override the toolchain installed
     # by the action, so nightly is forced explicitly for this job.
