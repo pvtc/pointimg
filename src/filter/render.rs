@@ -437,11 +437,15 @@ pub(crate) fn radius_for_dot(
 /// the look of the presets. This keeps ordinary dots nearly identical and only
 /// reins in the pathological overlaps.
 pub(crate) fn soft_cap_radius(r: f32, cap: f32) -> f32 {
-    if cap <= 0.0 || r <= cap {
+    if cap <= 0.0 || r <= 0.0 {
         return r;
     }
-    let excess = r - cap;
-    cap + excess * (-excess / cap).exp()
+    // r / (1 + (r/cap)^4)^(1/4): monotone, ≈ r well below the cap, and tends
+    // towards `cap` from below. An exponential decay of the *excess* was
+    // rejected: it decreased again past r = 2·cap, so raising `max_boost`
+    // could paradoxically make the dots smaller.
+    let ratio = r / cap;
+    r / (1.0 + ratio.powi(4)).powf(0.25)
 }
 
 // ─── RGBA rendering (transparent background) ─────────────────────────────────
@@ -796,18 +800,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn soft_cap_keeps_small_radii_and_compresses_large_ones() {
-        assert_eq!(soft_cap_radius(3.0, 10.0), 3.0);
-        assert_eq!(soft_cap_radius(10.0, 10.0), 10.0);
+    fn soft_cap_is_monotone_and_tends_towards_the_cap() {
         assert_eq!(soft_cap_radius(5.0, 0.0), 5.0);
-        // Just above the cap: the exponential makes the transition continuous
-        // (the result is barely smaller than the input).
-        let just_over = soft_cap_radius(11.0, 10.0);
-        assert!((just_over - 10.9048).abs() < 1e-3, "got {just_over}");
-        // Way above: compressed, but never below the cap and still monotone.
-        let big = soft_cap_radius(100.0, 10.0);
-        assert!(big > 10.0 && big < 11.0, "got {big}");
-        assert!(big < soft_cap_radius(50.0, 10.0));
+        // Well below the cap the radius is virtually untouched.
+        assert!((soft_cap_radius(3.0, 10.0) - 3.0).abs() < 0.01);
+        // The function never exceeds the cap and keeps increasing with r.
+        let mut previous = 0.0;
+        for r in [1.0, 5.0, 10.0, 20.0, 50.0, 100.0, 1000.0] {
+            let capped = soft_cap_radius(r, 10.0);
+            assert!(capped <= 10.0, "got {capped} for r={r}");
+            assert!(capped > previous, "not monotone at r={r}: {capped}");
+            previous = capped;
+        }
+        // The asymptote is close enough to the cap to keep the spacing
+        // semantics, while the knee leaves ordinary dots nearly unchanged.
+        assert!(previous > 9.99);
+        assert!(soft_cap_radius(10.0, 10.0) > 8.0);
     }
 
     /// Old implementation (iterator + `min_by`) kept as a reference to verify

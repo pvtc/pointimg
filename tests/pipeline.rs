@@ -609,16 +609,42 @@ fn grid_gap_controle_lespace_entre_les_carres() {
         "un ancien preset doit garder le rendu historique"
     );
 
-    let max_radius = |gap: f32| {
+    let radii = |gap: f32, boost: f32| {
         let mut p = base.clone();
         p.grid_gap = gap;
+        p.max_boost = boost;
         let (_, dots) = filter::apply_with_iteration_counts(&src, &p, &cancel, |_, _| {}).unwrap();
-        dots.iter().map(|d| d.radius).fold(0.0_f32, f32::max)
+        dots
     };
-    let touching = max_radius(0.0);
-    let sparse = max_radius(0.8);
+    let touching = radii(0.0, 2.5);
+    let sparse = radii(0.8, 2.5);
+    let max = |ds: &[pointimg::filter::Dot]| ds.iter().map(|d| d.radius).fold(0.0_f32, f32::max);
     assert!(
-        touching > sparse * 2.0,
-        "gap 0 doit donner des points nettement plus gros que gap 0,8 : {touching} vs {sparse}"
+        max(&touching) > max(&sparse) * 2.0,
+        "gap 0 doit donner des points nettement plus gros que gap 0,8"
+    );
+
+    // With the old hard cap, a high boost flattened every dot onto the cap
+    // and `max_boost`/`max_radius_ratio` became invisible on Grid. Use a
+    // gradient: on a checkerboard every dot is already at the cap.
+    let gradient = image::RgbImage::from_fn(96, 96, |x, y| {
+        image::Rgb([
+            (x * 255 / 96) as u8,
+            (y * 255 / 96) as u8,
+            ((x + y) * 255 / 192) as u8,
+        ])
+    });
+    let average_radius = |boost: f32| {
+        let mut p = base.clone();
+        p.max_boost = boost;
+        let (_, dots) =
+            filter::apply_with_iteration_counts(&gradient, &p, &cancel, |_, _| {}).unwrap();
+        dots.iter().map(|d| d.radius).sum::<f32>() / dots.len() as f32
+    };
+    let weak = average_radius(1.0);
+    let strong = average_radius(6.0);
+    assert!(
+        strong > weak * 1.02,
+        "le boost doit rester visible sur Grid : {strong} vs {weak}"
     );
 }

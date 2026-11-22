@@ -1192,7 +1192,7 @@ mod tests {
         let density = compute_density_map(&src, params.variance_sensitivity);
         let kmeans = compute_dots_kmeans(&src, &density, &params, &cancel).unwrap();
 
-        // `soft_cap_radius` never exceeds cap + cap/e, whatever the input.
+        // `soft_cap_radius` never exceeds the cap, whatever the input.
         // Each algorithm uses its own factor; check them separately.
         for (name, dots, factor) in [
             ("quadtree", dots_quadtree(&src, &params), 6.0),
@@ -1203,7 +1203,7 @@ mod tests {
             for (dot, nn) in dots.iter().zip(caps) {
                 let cap = nn * factor;
                 assert!(
-                    dot.radius <= cap * (1.0 + 1.0 / std::f32::consts::E) + 1e-3,
+                    dot.radius <= cap + 1e-3,
                     "{name} : rayon non plafonné {} > {}",
                     dot.radius,
                     cap

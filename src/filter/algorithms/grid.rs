@@ -1,6 +1,6 @@
 use crate::filter::density::zone_density;
 use crate::filter::params::{Dot, FilterParams};
-use crate::filter::render::radius_for_dot;
+use crate::filter::render::{radius_for_dot, soft_cap_radius};
 use crate::filter::util::{luminance, pixel_sum};
 use image::RgbImage;
 use std::f32::consts::PI;
@@ -52,7 +52,12 @@ pub(crate) fn dots_grid(src: &RgbImage, density: &[f32], params: &FilterParams) 
                 x: dot_x,
                 y: dot_y,
                 color: avg,
-                radius: radius_for_dot(lum, d, img_min, params).min(r_nn_cap),
+                // A hard cap flattened every dot to the same radius as soon
+                // as the boost was high enough, making `max_radius_ratio` and
+                // `max_boost` ineffective. Compress the excess smoothly: the
+                // spacing stays bounded, but the luminance and boost remain
+                // visible in the dot sizes.
+                radius: soft_cap_radius(radius_for_dot(lum, d, img_min, params), r_nn_cap),
             })
         })
         .collect()

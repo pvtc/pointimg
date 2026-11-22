@@ -664,7 +664,7 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
         pointimg::frontend::gettext("Espacement des carrés"),
         Some("0 – 0,9"),
         pointimg::frontend::gettext(
-            "Espace vide entre deux points, en fraction de cellule (algorithme Grille).",
+            "Espace vide entre deux points, en fraction de cellule (algorithme Grille). Les rayons et le boost sont plafonnés par cet espacement.",
         ),
         0.0,
         0.9,

@@ -1043,7 +1043,7 @@ impl App {
                         0.0..=0.9,
                         false,
                         frontend::gettext(
-                            "Espace vide entre deux points, en fraction de cellule. 0 = points qui se touchent.",
+                            "Espace vide entre deux points, en fraction de cellule. 0 = points qui se touchent. Les rayons et le boost sont plafonnés par cet espacement.",
                         ),
                     );
                 },
