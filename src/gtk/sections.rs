@@ -173,6 +173,15 @@ pub(crate) fn sync_widgets(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
         .set_value(f64::from(p.grid_angle_deg));
     widgets
         .algorithm
+        .grid_gap
+        .adjustment()
+        .set_value(f64::from(p.grid_gap));
+    widgets
+        .algorithm
+        .grid_gap_slider
+        .set_value(f64::from(p.grid_gap));
+    widgets
+        .algorithm
         .num_points
         .adjustment()
         .set_value(p.num_points as f64);

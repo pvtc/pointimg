@@ -704,6 +704,13 @@ fn wire_algorithm(state: &St, widgets: &Wi) {
     on_value(
         state,
         widgets,
+        &widgets.algorithm.grid_gap,
+        set_grid_gap,
+        None,
+    );
+    on_value(
+        state,
+        widgets,
         &widgets.algorithm.num_points,
         set_num_points,
         None,
@@ -749,6 +756,13 @@ fn wire_algorithm(state: &St, widgets: &Wi) {
         widgets,
         &widgets.algorithm.cols_slider,
         set_cols,
+        None,
+    );
+    on_slider(
+        state,
+        widgets,
+        &widgets.algorithm.grid_gap_slider,
+        set_grid_gap,
         None,
     );
     on_slider(
@@ -1126,6 +1140,10 @@ fn set_max_boost(p: &mut pointimg::filter::FilterParams, v: f64) {
 
 fn set_cols(p: &mut pointimg::filter::FilterParams, v: f64) {
     p.cols = v.round().max(1.0) as u32;
+}
+
+fn set_grid_gap(p: &mut pointimg::filter::FilterParams, v: f64) {
+    p.grid_gap = v as f32;
 }
 
 fn set_num_points(p: &mut pointimg::filter::FilterParams, v: f64) {

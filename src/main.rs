@@ -123,6 +123,10 @@ struct Args {
     #[arg(long, default_value_t = 0.0)]
     grid_angle: f32,
 
+    /// Empty space between Grid dots, as a fraction of a cell (0-0.9, default 0.2)
+    #[arg(long, default_value_t = 0.2)]
+    grid_gap: f32,
+
     /// Halftone mode: `cmyk` (4-channel rosette), `dominant-N` (N colors via
     /// k-means, e.g.: `dominant-6`). Off by default. Automatically activates
     /// the Halftone algorithm (ignores num_points, cols, iterations, etc.).
@@ -381,6 +385,7 @@ impl Args {
             gamma_correct: self.gamma,
             dithering: self.dithering.unwrap_or_default(),
             grid_angle_deg: self.grid_angle,
+            grid_gap: self.grid_gap,
             halftone,
             screening,
             halftone_frequency: self.halftone_freq,

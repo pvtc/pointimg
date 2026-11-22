@@ -464,6 +464,7 @@ fn filter_params_toml_round_trip_preserves_fields() {
         iterations: 7,
         variance_sensitivity: 0.55,
         max_boost: 3.0,
+        grid_gap: 0.35,
         rng_seed: Some(99),
         palette_size: Some(16),
         dot_shape: DotShape::RegularPolygon { sides: 5 },
@@ -564,5 +565,60 @@ fn gamma_correction_makes_mixed_midtones_brighter() {
     assert!(
         avg_gamma > avg_no_gamma + 20,
         "gamma doit significativement éclaircir la moyenne mixte"
+    );
+}
+
+/// Grid gap: the default reproduces the historical dot size, old presets
+/// without the key keep that default, and the setting really changes the
+/// rendered dots.
+#[test]
+fn grid_gap_controle_lespace_entre_les_carres() {
+    let src = checkerboard(96, 96);
+    let cancel = AtomicBool::new(false);
+    let base = FilterParams {
+        algorithm: Algorithm::Grid,
+        cols: 12,
+        ..FilterParams::default()
+    };
+
+    assert_eq!(
+        base.grid_gap, 0.2,
+        "le défaut doit préserver l'ancien rendu"
+    );
+    filter::validate_params(96, 96, &base).unwrap();
+    for (name, gap) in [("négatif", -0.01), ("trop grand", 0.91), ("NaN", f32::NAN)] {
+        let mut p = base.clone();
+        p.grid_gap = gap;
+        assert!(
+            filter::validate_params(96, 96, &p).is_err(),
+            "{name} doit être refusé"
+        );
+    }
+
+    // A preset written before the field existed still reads with gap 0.2:
+    // take a current preset and remove just that key.
+    let current = base.to_toml_string().unwrap();
+    let old = current
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("grid_gap"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        FilterParams::from_toml_str(&old).unwrap().grid_gap,
+        0.2,
+        "un ancien preset doit garder le rendu historique"
+    );
+
+    let max_radius = |gap: f32| {
+        let mut p = base.clone();
+        p.grid_gap = gap;
+        let (_, dots) = filter::apply_with_iteration_counts(&src, &p, &cancel, |_, _| {}).unwrap();
+        dots.iter().map(|d| d.radius).fold(0.0_f32, f32::max)
+    };
+    let touching = max_radius(0.0);
+    let sparse = max_radius(0.8);
+    assert!(
+        touching > sparse * 2.0,
+        "gap 0 doit donner des points nettement plus gros que gap 0,8 : {touching} vs {sparse}"
     );
 }

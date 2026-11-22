@@ -28,6 +28,7 @@ mod bornes {
     pub const ITERATIONS: RangeInclusive<f32> = 1.0..=100.0;
     pub const COLONNES: RangeInclusive<f32> = 2.0..=8192.0;
     pub const ANGLE_GRILLE: RangeInclusive<f32> = -180.0..=180.0;
+    pub const ESPACE_GRILLE: RangeInclusive<f32> = 0.0..=0.9;
     pub const FREQUENCE_TRAME: RangeInclusive<f32> = 4.0..=400.0;
     /// Low and high bounds of the screen radius, separately.
     ///
@@ -120,6 +121,8 @@ fn les_deux_bornes_de_chaque_curseur_sont_acceptees() {
     });
     accepte(|p| p.iterations = *bornes::ITERATIONS.start() as usize);
     accepte(|p| p.iterations = *bornes::ITERATIONS.end() as usize);
+    accepte(|p| p.grid_gap = *bornes::ESPACE_GRILLE.start());
+    accepte(|p| p.grid_gap = *bornes::ESPACE_GRILLE.end());
     accepte(|p| {
         p.algorithm = Algorithm::Grid;
         p.grid_angle_deg = *bornes::ANGLE_GRILLE.start();

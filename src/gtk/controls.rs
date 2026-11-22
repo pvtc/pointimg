@@ -244,6 +244,8 @@ pub(crate) struct AlgorithmWidgets {
     pub cols: adw::SpinRow,
     pub cols_slider: ValueSlider,
     pub grid_angle: adw::SpinRow,
+    pub grid_gap: adw::SpinRow,
+    pub grid_gap_slider: ValueSlider,
     pub points_group: adw::PreferencesGroup,
     pub num_points: adw::SpinRow,
     pub num_points_slider: ValueSlider,
@@ -658,6 +660,18 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
         1.0,
         0,
     );
+    let grid_gap = spin_row(
+        pointimg::frontend::gettext("Espacement des carrés"),
+        Some("0 – 0,9"),
+        pointimg::frontend::gettext(
+            "Espace vide entre deux points, en fraction de cellule (algorithme Grille).",
+        ),
+        0.0,
+        0.9,
+        0.05,
+        2,
+    );
+    let mut grid_gap_slider = ValueSlider::new(0.0, 0.9, 2, Curve::Linear);
     let num_points = spin_row(
         pointimg::frontend::gettext("Nombre de points"),
         Some("10 – 100 000"),
@@ -1029,6 +1043,10 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
         "Nombre de cellules de la grille, de 2 à 8 192, en échelle logarithmique",
     )));
     grid_group.add(&grid_angle);
+    grid_group.add(&grid_gap);
+    grid_group.add(&grid_gap_slider.row(pointimg::frontend::gettext(
+        "Ajuster l'espace vide entre les points de la grille",
+    )));
     page.add(&grid_group);
 
     let points_group = adw::PreferencesGroup::new();
@@ -1293,6 +1311,8 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
             cols,
             cols_slider,
             grid_angle,
+            grid_gap,
+            grid_gap_slider,
             points_group,
             num_points,
             num_points_slider,

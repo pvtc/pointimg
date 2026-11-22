@@ -1036,6 +1036,16 @@ impl App {
                         -180.0..=180.0,
                         None,
                     );
+                    slider_number_row(
+                        ui,
+                        frontend::gettext("Espacement des carrés"),
+                        &mut self.params.grid_gap,
+                        0.0..=0.9,
+                        false,
+                        frontend::gettext(
+                            "Espace vide entre deux points, en fraction de cellule. 0 = points qui se touchent.",
+                        ),
+                    );
                 },
             );
 

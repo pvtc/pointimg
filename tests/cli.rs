@@ -20,6 +20,70 @@ fn command() -> Command {
 }
 
 #[test]
+fn grid_gap_is_exposed_and_changes_the_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    write_image(&input, [200, 100, 50]);
+    let a = dir.path().join("touching.svg");
+    let b = dir.path().join("sparse.svg");
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            a.to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "4",
+            "--grid-gap",
+            "0",
+            "--svg",
+        ])
+        .assert()
+        .success();
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            b.to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "4",
+            "--grid-gap",
+            "0.8",
+            "--svg",
+        ])
+        .assert()
+        .success();
+
+    let svg_a = std::fs::read_to_string(&a).unwrap();
+    let svg_b = std::fs::read_to_string(&b).unwrap();
+    assert_ne!(
+        svg_a, svg_b,
+        "les deux espacements doivent donner des dots différents"
+    );
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("bad.svg").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--grid-gap",
+            "2",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("grid_gap"));
+}
+
+#[test]
 fn help_lists_the_core_options() {
     command()
         .arg("--help")

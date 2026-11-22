@@ -103,6 +103,15 @@ pub enum DotShape {
     },
 }
 
+/// Default fraction of a Grid cell left empty between two dots.
+///
+/// 0.2 reproduces the historical `cell × 0.4` radius cap. Kept as a named
+/// function so older presets, which have no `grid_gap` key, deserialize to
+/// exactly the same rendering as before the setting existed.
+fn default_grid_gap() -> f32 {
+    0.2
+}
+
 /// All the filter settings, serializable into a TOML preset.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct FilterParams {
@@ -154,6 +163,11 @@ pub struct FilterParams {
     /// experimental "halftone screen" effect. The color stays the average of
     /// the un-rotated cell. 0 = no rotation (default).
     pub grid_angle_deg: f32,
+    /// Fraction of a Grid cell left empty between two dots, from 0 (touching)
+    /// to 0.9 (tiny dots). The dot radius is capped at
+    /// `cell × (1 - grid_gap) / 2`. Grid only; ignored by the other algorithms.
+    #[serde(default = "default_grid_gap")]
+    pub grid_gap: f32,
     /// Multi-channel halftone mode (CMYK rosette, dominant colors, or off).
     pub halftone: HalftoneMode,
     /// Screening (AM placement on a rotated grid, or FM blue noise).
@@ -271,6 +285,7 @@ impl Default for FilterParams {
             gamma_correct: false,
             dithering: Dithering::Off,
             grid_angle_deg: 0.0,
+            grid_gap: default_grid_gap(),
             halftone: HalftoneMode::Off,
             screening: Screening::Am,
             halftone_frequency: 60.0,
@@ -320,6 +335,14 @@ fn validate_radii(p: &FilterParams) -> Result<()> {
         return Err(anyhow!(
             crate::frontend::gettext("max_radius_ratio ({}) doit etre <= 1.0")
                 .replace("{}", &p.max_radius_ratio.to_string())
+        ));
+    }
+    // Grid gap: 0 leaves the dots touching, 0.9 leaves almost nothing. A NaN
+    // fails the range check as well, but `validate_finite` reports it first.
+    if !(0.0..=0.9).contains(&p.grid_gap) {
+        return Err(anyhow!(
+            crate::frontend::gettext("grid_gap doit etre entre 0 et 0.9, got {}")
+                .replace("{}", &p.grid_gap.to_string())
         ));
     }
     Ok(())
@@ -483,6 +506,7 @@ fn validate_finite(p: &FilterParams) -> Result<()> {
         ("variance_sensitivity", p.variance_sensitivity),
         ("max_boost", p.max_boost),
         ("grid_angle_deg", p.grid_angle_deg),
+        ("grid_gap", p.grid_gap),
         ("halftone_frequency", p.halftone_frequency),
         ("halftone_min_radius_ratio", p.halftone_min_radius_ratio),
         ("halftone_max_dot_ratio", p.halftone_max_dot_ratio),

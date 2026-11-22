@@ -33,7 +33,10 @@ pub(crate) fn dots_grid(src: &RgbImage, density: &[f32], params: &FilterParams) 
             let avg = [(sr / n) as u8, (sg / n) as u8, (sb / n) as u8];
             let lum = luminance(avg[0], avg[1], avg[2]);
             let d = zone_density(density, x0, y0, cell, cell, width, height);
-            let r_nn_cap = cell as f32 * 0.5 * 0.8;
+            // `grid_gap` is the empty fraction of a cell: 0.2 (the default)
+            // gives the historical 0.4 × cell cap. The dots can now touch
+            // (gap 0) or shrink to a thin stipple (gap 0.9).
+            let r_nn_cap = cell as f32 * 0.5 * (1.0 - params.grid_gap);
             // Cell center.
             let cell_cx = x0 as f32 + cell as f32 / 2.0;
             let cell_cy = y0 as f32 + cell as f32 / 2.0;
