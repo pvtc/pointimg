@@ -122,6 +122,63 @@ pub fn algorithm_of(index: u32) -> Option<filter::Algorithm> {
     ALGORITHMS.get(index as usize).copied()
 }
 
+/// A setting whose effect depends on the selected algorithm, dot shape or
+/// halftone mode.
+///
+/// Both interfaces use [`setting_applies`] to grey out — rather than hide —
+/// the controls that cannot change the current render. Keeping this policy in
+/// one place prevents egui and GTK from disagreeing about what is relevant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    /// `variance_sensitivity`, `max_boost` and the pointillist min/max radii.
+    Density,
+    /// `cols` and `grid_angle_deg`: only the Grid walks a lattice.
+    GridGeometry,
+    /// `num_points`: unused by Grid and by Halftone.
+    PointCount,
+    /// Lloyd `iterations`: only K-means and Voronoi.
+    Iterations,
+    /// `rng_seed`: placement of K-means/Voronoi seeds, FM blue-noise screening
+    /// for halftone. Quadtree and Grid are deterministic; AM has no RNG.
+    Seed,
+    /// The whole placement family (all of the above): unused by Halftone.
+    Pointillist,
+    /// The halftone-specific group.
+    Halftone,
+    /// Ellipse aspect and rotation.
+    EllipseOptions,
+    /// Polygon side count.
+    PolygonOptions,
+}
+
+/// Whether `setting` can change the rendering with these parameters.
+pub fn setting_applies(p: &FilterParams, setting: Setting) -> bool {
+    use filter::Algorithm;
+    match setting {
+        Setting::Density => matches!(
+            p.algorithm,
+            Algorithm::Grid | Algorithm::Kmeans | Algorithm::Voronoi | Algorithm::Quadtree
+        ),
+        Setting::GridGeometry => p.algorithm == Algorithm::Grid,
+        Setting::PointCount => matches!(
+            p.algorithm,
+            Algorithm::Kmeans | Algorithm::Voronoi | Algorithm::Quadtree
+        ),
+        Setting::Iterations => matches!(p.algorithm, Algorithm::Kmeans | Algorithm::Voronoi),
+        Setting::Seed => match p.algorithm {
+            Algorithm::Grid | Algorithm::Quadtree => false,
+            Algorithm::Kmeans | Algorithm::Voronoi => true,
+            Algorithm::Halftone => p.screening == filter::Screening::Fm,
+        },
+        Setting::Pointillist => p.algorithm != Algorithm::Halftone,
+        Setting::Halftone => p.algorithm == Algorithm::Halftone,
+        Setting::EllipseOptions => matches!(p.dot_shape, filter::DotShape::Ellipse { .. }),
+        Setting::PolygonOptions => {
+            matches!(p.dot_shape, filter::DotShape::RegularPolygon { .. })
+        }
+    }
+}
+
 /// Order of the dithering algorithms in the dropdown lists.
 pub const DITHERINGS: [filter::Dithering; 5] = [
     filter::Dithering::Off,
@@ -1053,6 +1110,125 @@ mod tests {
         assert_eq!(algorithm_of(99), None);
         assert_eq!(dithering_of(99), None);
         assert_eq!(quality_of(99), None);
+    }
+
+    /// The policy used by both GUIs to grey out irrelevant controls. An
+    /// exhaustive expectation table makes adding an algorithm a deliberate
+    /// decision rather than a silently relevant/wrong widget.
+    #[test]
+    fn la_pertinence_des_reglages_suit_lalgorithme() {
+        use filter::{Algorithm, DotShape, Screening};
+        let expected = [
+            // algorithm, density, grid, points, iterations, seed, pointillist, halftone
+            (
+                Algorithm::Grid,
+                true,
+                true,
+                false,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                Algorithm::Kmeans,
+                true,
+                false,
+                true,
+                true,
+                true,
+                true,
+                false,
+            ),
+            (
+                Algorithm::Voronoi,
+                true,
+                false,
+                true,
+                true,
+                true,
+                true,
+                false,
+            ),
+            (
+                Algorithm::Quadtree,
+                true,
+                false,
+                true,
+                false,
+                false,
+                true,
+                false,
+            ),
+            (
+                Algorithm::Halftone,
+                false,
+                false,
+                false,
+                false,
+                true, // FM blue noise is seeded
+                false,
+                true,
+            ),
+        ];
+        for (algorithm, density, grid, points, iterations, seed, pointillist, halftone) in expected
+        {
+            let mut p = FilterParams {
+                algorithm,
+                screening: Screening::Fm,
+                ..FilterParams::default()
+            };
+            assert_eq!(
+                setting_applies(&p, Setting::Density),
+                density,
+                "{algorithm:?}"
+            );
+            assert_eq!(
+                setting_applies(&p, Setting::GridGeometry),
+                grid,
+                "{algorithm:?}"
+            );
+            assert_eq!(
+                setting_applies(&p, Setting::PointCount),
+                points,
+                "{algorithm:?}"
+            );
+            assert_eq!(
+                setting_applies(&p, Setting::Iterations),
+                iterations,
+                "{algorithm:?}"
+            );
+            assert_eq!(setting_applies(&p, Setting::Seed), seed, "{algorithm:?}");
+            assert_eq!(
+                setting_applies(&p, Setting::Pointillist),
+                pointillist,
+                "{algorithm:?}"
+            );
+            assert_eq!(
+                setting_applies(&p, Setting::Halftone),
+                halftone,
+                "{algorithm:?}"
+            );
+
+            // AM screening has no RNG: only the FM blue noise uses the seed.
+            p.screening = Screening::Am;
+            if algorithm == Algorithm::Halftone {
+                assert!(!setting_applies(&p, Setting::Seed));
+            }
+        }
+
+        let mut p = FilterParams::default();
+        assert!(!setting_applies(&p, Setting::EllipseOptions));
+        assert!(!setting_applies(&p, Setting::PolygonOptions));
+        p.dot_shape = DotShape::Ellipse {
+            aspect: 1.5,
+            angle_deg: 0.0,
+        };
+        assert!(setting_applies(&p, Setting::EllipseOptions));
+        assert!(!setting_applies(&p, Setting::PolygonOptions));
+        p.dot_shape = DotShape::RegularPolygon { sides: 6 };
+        assert!(!setting_applies(&p, Setting::EllipseOptions));
+        assert!(setting_applies(&p, Setting::PolygonOptions));
     }
 
     #[test]

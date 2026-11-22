@@ -304,77 +304,70 @@ pub(crate) fn sync_widgets(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     state.borrow_mut().updating = false;
 }
 
-/// Adjusts the visibility and sensitivity according to the chosen algorithm
-/// and shape.
+/// Greys out the settings that cannot change the current render.
+///
+/// The rules come from `frontend::setting_applies`, shared with egui: an
+/// irrelevant control stays visible (it is discoverable) but is insensitive.
+/// Only settings that are *conditional on themselves* — the palette size,
+/// dithering and the seed value — are still hidden until enabled.
 pub(crate) fn update_sections(widgets: &Widgets, p: &FilterParams) {
-    let is_halftone = p.algorithm == Algorithm::Halftone;
+    use frontend::Setting;
 
-    widgets
-        .algorithm
-        .grid_group
-        .set_visible(p.algorithm == Algorithm::Grid);
-    widgets.algorithm.points_group.set_visible(matches!(
-        p.algorithm,
-        Algorithm::Kmeans | Algorithm::Voronoi | Algorithm::Quadtree
-    ));
-    widgets.algorithm.iterations.set_visible(matches!(
-        p.algorithm,
-        Algorithm::Kmeans | Algorithm::Voronoi
-    ));
-    // The halftone ignores all the placement parameters: the block is hidden
-    // rather than greyed out, which avoids a misleading reading.
-    widgets.algorithm.variance.set_visible(!is_halftone);
-    widgets.algorithm.min_radius.set_visible(!is_halftone);
-    widgets.algorithm.max_radius.set_visible(!is_halftone);
-    widgets.algorithm.max_boost.set_visible(!is_halftone);
-    widgets.halftone.halftone_group.set_visible(is_halftone);
+    let density = frontend::setting_applies(p, Setting::Density);
+    let grid = frontend::setting_applies(p, Setting::GridGeometry);
+    let points = frontend::setting_applies(p, Setting::PointCount);
+    let iterations = frontend::setting_applies(p, Setting::Iterations);
+    let halftone = frontend::setting_applies(p, Setting::Halftone);
 
-    // Conditional settings: hidden as long as the function that uses them is
-    // not active. Greyed out, they read as available settings — and the egui
-    // interface already hid them (see `show_shape_and_palette_section`), so the
-    // two renders diverged for nothing.
+    widgets.algorithm.grid_group.set_sensitive(grid);
+    widgets.algorithm.points_group.set_sensitive(points);
+    widgets.algorithm.iterations.set_sensitive(iterations);
+    widgets.algorithm.variance.set_sensitive(density);
+    widgets.algorithm.min_radius.set_sensitive(density);
+    widgets.algorithm.max_radius.set_sensitive(density);
+    widgets.algorithm.max_boost.set_sensitive(density);
+    widgets.halftone.halftone_group.set_sensitive(halftone);
+
+    // Conditional on their own switch, not on the algorithm: keep hiding them
+    // until that switch is on, otherwise an empty field invites a click.
     let palette = p.palette_size.is_some();
     widgets.dots.palette_size.set_visible(palette);
     widgets.dots.dithering.set_visible(palette);
     widgets.render.seed_row.set_visible(p.rng_seed.is_some());
-    // The sliders live in separate `ActionRow`s: their visibility follows that
-    // of the setting they double, without which an empty row would remain under
-    // a hidden setting.
-    let is_points = matches!(
-        p.algorithm,
-        Algorithm::Kmeans | Algorithm::Voronoi | Algorithm::Quadtree
-    );
-    for (slider, visible) in [
-        (&widgets.algorithm.variance_slider, !is_halftone),
-        (&widgets.algorithm.min_radius_slider, !is_halftone),
-        (&widgets.algorithm.max_radius_slider, !is_halftone),
-        (&widgets.algorithm.max_boost_slider, !is_halftone),
-        (
-            &widgets.algorithm.cols_slider,
-            p.algorithm == Algorithm::Grid,
-        ),
-        (&widgets.algorithm.num_points_slider, is_points),
-        (
-            &widgets.algorithm.iterations_slider,
-            matches!(p.algorithm, Algorithm::Kmeans | Algorithm::Voronoi),
-        ),
+
+    // The seed switch and its value are useless on deterministic algorithms
+    // (and with AM screening, which has no RNG).
+    let seed = frontend::setting_applies(p, Setting::Seed);
+    widgets.render.use_seed.set_sensitive(seed);
+    widgets.render.seed_row.set_sensitive(seed);
+    widgets.render.vary_seed.set_sensitive(seed);
+
+    // The sliders live in separate `ActionRow`s: their sensitivity follows
+    // that of the setting they double.
+    for (slider, enabled) in [
+        (&widgets.algorithm.variance_slider, density),
+        (&widgets.algorithm.min_radius_slider, density),
+        (&widgets.algorithm.max_radius_slider, density),
+        (&widgets.algorithm.max_boost_slider, density),
+        (&widgets.algorithm.cols_slider, grid),
+        (&widgets.algorithm.num_points_slider, points),
+        (&widgets.algorithm.iterations_slider, iterations),
     ] {
-        slider.set_row_visible(visible);
+        slider.set_row_sensitive(enabled);
     }
 
     widgets
         .dots
         .ellipse_box
-        .set_visible(matches!(p.dot_shape, DotShape::Ellipse { .. }));
+        .set_sensitive(frontend::setting_applies(p, Setting::EllipseOptions));
     widgets
         .dots
         .polygon_box
-        .set_visible(matches!(p.dot_shape, DotShape::RegularPolygon { .. }));
-
+        .set_sensitive(frontend::setting_applies(p, Setting::PolygonOptions));
     widgets
         .halftone
         .dominant_box
-        .set_visible(matches!(p.halftone, HalftoneMode::Dominant { .. }));
+        .set_sensitive(matches!(p.halftone, HalftoneMode::Dominant { .. }));
 }
 
 #[cfg(test)]

@@ -852,6 +852,9 @@ fn wire_halftone(state: &St, widgets: &Wi) {
                 } else {
                     Screening::Am
                 };
+                // The seed only drives FM blue noise: refresh its sensitivity
+                // as soon as the screening changes.
+                crate::sections::update_sections(&w, &s.borrow().params);
                 files::mark_preset_custom(&s, &w);
                 actions::on_params_changed(&s, &w);
             });

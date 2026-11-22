@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use pointimg::filter;
-use pointimg::filter::{Algorithm, Dithering, DotShape, HalftoneMode, Screening};
+use pointimg::filter::{Algorithm, Dithering, DotShape, FilterParams, HalftoneMode, Screening};
 
 use super::App;
 use super::convert::{gray_to_color_image, rgb_to_color_image, rgba_to_color_image_checker};
@@ -947,111 +947,117 @@ impl App {
                 .wrap(),
         );
 
-        if self.params.algorithm == Algorithm::Halftone {
-            self.show_halftone_section(ui);
-            return;
-        }
+        // Irrelevant controls stay visible but greyed out: the shared policy
+        // in `frontend` is the single source of truth for both interfaces.
+        let pointillist = frontend::setting_applies(&self.params, frontend::Setting::Pointillist);
+        ui.add_enabled_ui(pointillist, |ui| {
+            let variance_before = self.params.variance_sensitivity;
+            slider_number_row(
+                ui,
+                frontend::gettext("Sensibilité variance"),
+                &mut self.params.variance_sensitivity,
+                0.0..=1.0,
+                false,
+                frontend::gettext("0 = répartition uniforme · 1 = détail maximal"),
+            );
+            if variance_before != self.params.variance_sensitivity {
+                // The density map depends on this single setting: we recompute it
+                // without restarting the filter — but at the same time as it (the
+                // debounce), otherwise a slider drag would launch a compute per
+                // pixel.
+                self.density_pending = true;
+            }
 
-        let variance_before = self.params.variance_sensitivity;
-        slider_number_row(
-            ui,
-            frontend::gettext("Sensibilité variance"),
-            &mut self.params.variance_sensitivity,
-            0.0..=1.0,
-            false,
-            frontend::gettext("0 = répartition uniforme · 1 = détail maximal"),
-        );
-        if variance_before != self.params.variance_sensitivity {
-            // The density map depends on this single setting: we recompute it
-            // without restarting the filter — but at the same time as it (the
-            // debounce), otherwise a slider drag would launch a compute per
-            // pixel.
-            self.density_pending = true;
-        }
-
-        number_row_with_hint(
-            ui,
-            frontend::gettext("Rayon min"),
-            &mut self.params.min_radius_ratio,
-            0.0005..=1.0,
-            None,
-        );
-        number_row_with_hint(
-            ui,
-            frontend::gettext("Rayon max"),
-            &mut self.params.max_radius_ratio,
-            0.0005..=1.0,
-            None,
-        );
-        // Two-handle slider: the range is set with a single gesture, and the
-        // order of the ends cannot be inverted.
-        range_slider(
-            ui,
-            "rayon",
-            &mut self.params.min_radius_ratio,
-            &mut self.params.max_radius_ratio,
-            Bounds::both(0.0005..=1.0),
-            Curve::Log,
-            frontend::gettext("Rayon min et max, en fraction du plus petit côté"),
-        );
-        if self.params.min_radius_ratio > self.params.max_radius_ratio {
-            std::mem::swap(
+            number_row_with_hint(
+                ui,
+                frontend::gettext("Rayon min"),
+                &mut self.params.min_radius_ratio,
+                0.0005..=1.0,
+                None,
+            );
+            number_row_with_hint(
+                ui,
+                frontend::gettext("Rayon max"),
+                &mut self.params.max_radius_ratio,
+                0.0005..=1.0,
+                None,
+            );
+            // Two-handle slider: the range is set with a single gesture, and
+            // the order of the ends cannot be inverted.
+            range_slider(
+                ui,
+                "rayon",
                 &mut self.params.min_radius_ratio,
                 &mut self.params.max_radius_ratio,
+                Bounds::both(0.0005..=1.0),
+                Curve::Log,
+                frontend::gettext("Rayon min et max, en fraction du plus petit côté"),
             );
-        }
-
-        slider_number_row(
-            ui,
-            frontend::gettext("Boost zones uniformes"),
-            &mut self.params.max_boost,
-            1.0..=8.0,
-            // Logarithmic, as in the GTK interface: `max_boost` is a
-            // multiplier, whose perception is logarithmic. Going from 1 to 2
-            // must cost the same gesture as from 4 to 8.
-            true,
-            frontend::gettext(
-                "Agrandit les points dans les zones sans détail. 1 = aucun agrandissement.",
-            ),
-        );
-
-        match self.params.algorithm {
-            Algorithm::Grid => {
-                // 2 → 8 192: logarithmic, otherwise the small grids
-                // occupy a single pixel of the track.
-                let mut cols = self.params.cols as usize;
-                slider_int_row(
-                    ui,
-                    frontend::gettext("Colonnes"),
-                    &mut cols,
-                    2.0..=8192.0,
-                    true,
-                    frontend::gettext("Nombre de cellules de la grille"),
-                );
-                self.params.cols = cols as u32;
-                number_row_with_hint(
-                    ui,
-                    frontend::gettext("Angle grille"),
-                    &mut self.params.grid_angle_deg,
-                    -180.0..=180.0,
-                    None,
+            if self.params.min_radius_ratio > self.params.max_radius_ratio {
+                std::mem::swap(
+                    &mut self.params.min_radius_ratio,
+                    &mut self.params.max_radius_ratio,
                 );
             }
-            Algorithm::Kmeans | Algorithm::Voronoi | Algorithm::Quadtree => {
-                let mut points = self.params.num_points;
-                slider_int_row(
-                    ui,
-                    frontend::gettext("Nombre de points"),
-                    &mut points,
-                    10.0..=100_000.0,
-                    true,
-                    frontend::gettext("De 10 à 100 000 points, en échelle logarithmique"),
-                );
-                self.params.num_points = points;
-                if matches!(
-                    self.params.algorithm,
-                    Algorithm::Kmeans | Algorithm::Voronoi
-                ) {
+
+            slider_number_row(
+                ui,
+                frontend::gettext("Boost zones uniformes"),
+                &mut self.params.max_boost,
+                1.0..=8.0,
+                // Logarithmic, as in the GTK interface: `max_boost` is a
+                // multiplier, whose perception is logarithmic. Going from 1 to 2
+                // must cost the same gesture as from 4 to 8.
+                true,
+                frontend::gettext(
+                    "Agrandit les points dans les zones sans détail. 1 = aucun agrandissement.",
+                ),
+            );
+
+            // 2 → 8 192: logarithmic, otherwise the small grids occupy a
+            // single pixel of the track.
+            ui.add_enabled_ui(
+                frontend::setting_applies(&self.params, frontend::Setting::GridGeometry),
+                |ui| {
+                    let mut cols = self.params.cols as usize;
+                    slider_int_row(
+                        ui,
+                        frontend::gettext("Colonnes"),
+                        &mut cols,
+                        2.0..=8192.0,
+                        true,
+                        frontend::gettext("Nombre de cellules de la grille"),
+                    );
+                    self.params.cols = cols as u32;
+                    number_row_with_hint(
+                        ui,
+                        frontend::gettext("Angle grille"),
+                        &mut self.params.grid_angle_deg,
+                        -180.0..=180.0,
+                        None,
+                    );
+                },
+            );
+
+            ui.add_enabled_ui(
+                frontend::setting_applies(&self.params, frontend::Setting::PointCount),
+                |ui| {
+                    let mut points = self.params.num_points;
+                    slider_int_row(
+                        ui,
+                        frontend::gettext("Nombre de points"),
+                        &mut points,
+                        10.0..=100_000.0,
+                        true,
+                        frontend::gettext("De 10 à 100 000 points, en échelle logarithmique"),
+                    );
+                    self.params.num_points = points;
+                },
+            );
+
+            ui.add_enabled_ui(
+                frontend::setting_applies(&self.params, frontend::Setting::Iterations),
+                |ui| {
                     let mut iterations = self.params.iterations;
                     slider_int_row(
                         ui,
@@ -1064,16 +1070,14 @@ impl App {
                         ),
                     );
                     self.params.iterations = iterations;
-                }
-            }
-            Algorithm::Halftone => {
-                unreachable!("{}", frontend::gettext("traité plus haut"))
-            }
-        }
+                },
+            );
+        });
+        ui.add_enabled_ui(!pointillist, |ui| self.show_halftone_section(ui));
     }
 
     fn show_shape_and_palette_section(&mut self, ui: &mut egui::Ui) {
-        show_shape_selector(ui, &mut self.params.dot_shape);
+        show_shape_selector(ui, &mut self.params);
         ui.checkbox(
             &mut self.params.palette_size.is_some(),
             egui::RichText::new(frontend::gettext("Palette réduite")).size(13.0),
@@ -1154,42 +1158,47 @@ impl App {
             self.on_params_changed(ctx);
         }
 
-        ui.horizontal(|ui| {
-            if ui
-                .checkbox(
-                    &mut self.params.rng_seed.is_some(),
-                    egui::RichText::new(frontend::gettext("Graine fixée")).size(13.0),
-                )
-                .on_hover_text(frontend::gettext(
-                    "Deux exécutions avec les mêmes réglages donnent le même résultat",
-                ))
-                .changed()
-            {
-                self.params.rng_seed = if self.params.rng_seed.is_some() {
-                    None
-                } else {
-                    Some(42)
-                };
-                self.on_params_changed(ctx);
-            }
-            if let Some(seed) = self.params.rng_seed.as_mut() {
-                let mut value = *seed;
-                if ui
-                    .add(egui::DragValue::new(&mut value).range(0..=u32::MAX as u64))
-                    .changed()
-                {
-                    *seed = value;
-                    self.on_params_changed(ctx);
-                }
-                if ui
-                    .small_button(frontend::gettext("Varier"))
-                    .on_hover_text(frontend::gettext("Tirer une nouvelle graine"))
-                    .clicked()
-                {
-                    self.vary_seed(ctx);
-                }
-            }
-        });
+        ui.add_enabled_ui(
+            frontend::setting_applies(&self.params, frontend::Setting::Seed),
+            |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .checkbox(
+                            &mut self.params.rng_seed.is_some(),
+                            egui::RichText::new(frontend::gettext("Graine fixée")).size(13.0),
+                        )
+                        .on_hover_text(frontend::gettext(
+                            "Deux exécutions avec les mêmes réglages donnent le même résultat",
+                        ))
+                        .changed()
+                    {
+                        self.params.rng_seed = if self.params.rng_seed.is_some() {
+                            None
+                        } else {
+                            Some(42)
+                        };
+                        self.on_params_changed(ctx);
+                    }
+                    if let Some(seed) = self.params.rng_seed.as_mut() {
+                        let mut value = *seed;
+                        if ui
+                            .add(egui::DragValue::new(&mut value).range(0..=u32::MAX as u64))
+                            .changed()
+                        {
+                            *seed = value;
+                            self.on_params_changed(ctx);
+                        }
+                        if ui
+                            .small_button(frontend::gettext("Varier"))
+                            .on_hover_text(frontend::gettext("Tirer une nouvelle graine"))
+                            .clicked()
+                        {
+                            self.vary_seed(ctx);
+                        }
+                    }
+                });
+            },
+        );
     }
 
     fn show_quality_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -2224,7 +2233,10 @@ fn show_dithering_selector(ui: &mut egui::Ui, dithering: &mut Dithering) {
 /// Row "label + direct entry + slider" for an integer setting: entry and
 /// dragging are both rounded to the unit.
 /// Point shape selector.
-fn show_shape_selector(ui: &mut egui::Ui, shape: &mut DotShape) {
+fn show_shape_selector(ui: &mut egui::Ui, params: &mut FilterParams) {
+    let ellipse = frontend::setting_applies(params, frontend::Setting::EllipseOptions);
+    let polygon = frontend::setting_applies(params, frontend::Setting::PolygonOptions);
+    let shape = &mut params.dot_shape;
     let current = match shape {
         DotShape::Circle => frontend::gettext("Cercle"),
         DotShape::Square => frontend::gettext("Carré"),
@@ -2264,8 +2276,10 @@ fn show_shape_selector(ui: &mut egui::Ui, shape: &mut DotShape) {
         }
     });
     let _ = current;
-    match shape {
-        DotShape::Ellipse { aspect, angle_deg } => {
+    // The options of the other shapes stay visible but greyed out, like the
+    // algorithm-dependent controls above.
+    ui.add_enabled_ui(ellipse, |ui| {
+        if let DotShape::Ellipse { aspect, angle_deg } = &mut *shape {
             number_row(ui, frontend::gettext("Rapport l/h"), aspect, 0.1..=10.0);
             number_row_with_hint(
                 ui,
@@ -2275,14 +2289,15 @@ fn show_shape_selector(ui: &mut egui::Ui, shape: &mut DotShape) {
                 None,
             );
         }
-        DotShape::RegularPolygon { sides } => {
+    });
+    ui.add_enabled_ui(polygon, |ui| {
+        if let DotShape::RegularPolygon { sides } = &mut *shape {
             let mut value = *sides as f32;
             if number_row(ui, frontend::gettext("Côtés"), &mut value, 3.0..=12.0).changed() {
                 *sides = value.round().clamp(3.0, 12.0) as u8;
             }
         }
-        _ => {}
-    }
+    });
 }
 
 #[cfg(test)]

@@ -120,10 +120,13 @@ impl ValueSlider {
         row
     }
 
-    /// Hides the whole row when the doubled setting is not visible.
-    pub(crate) fn set_row_visible(&self, visible: bool) {
+    /// Greys out the whole row when the setting cannot affect the render.
+    /// Both the scale and its host row must be made insensitive: the scale
+    /// alone would leave a clickable, apparently active row behind it.
+    pub(crate) fn set_row_sensitive(&self, sensitive: bool) {
+        self.scale.set_sensitive(sensitive);
         if let Some(row) = &self.row {
-            row.set_visible(visible);
+            row.set_sensitive(sensitive);
         }
     }
 }
