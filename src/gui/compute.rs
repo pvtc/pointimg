@@ -29,6 +29,9 @@ impl App {
     /// Starts a compute. In quick preview mode the image is downsampled;
     /// `full_resolution` tells whether the result will be exportable as is.
     pub(crate) fn start_compute(&mut self, ctx: &egui::Context) {
+        // Any request for a new compute supersedes a pending "Stop": only the
+        // explicit cancellation path (`cancel_compute`) keeps the flag set.
+        self.user_cancelled = false;
         if self.computing.load(Ordering::Acquire) {
             self.cancel.store(true, Ordering::Release);
             return;
@@ -43,9 +46,13 @@ impl App {
         }
         let params = self.params.clone();
         // The density map is only reusable by a compute of the same resolution.
-        let density_data = if (self.density_scale - self.quality.scale()).abs() < f32::EPSILON
-            && !self.final_pass
-        {
+        // Like GTK, the final pass uses the full-resolution scale (1.0).
+        let scale = if self.final_pass {
+            1.0
+        } else {
+            self.quality.scale()
+        };
+        let density_data = if (self.density_scale - scale).abs() < f32::EPSILON {
             Arc::clone(&self.density_data)
         } else {
             Arc::new(Mutex::new(None))
@@ -89,9 +96,17 @@ impl App {
         });
     }
 
-    pub(crate) fn start_density_compute(&self, ctx: &egui::Context) {
+    pub(crate) fn start_density_compute(&mut self, ctx: &egui::Context) {
         let Some(src) = self.compute_source() else {
             return;
+        };
+        // Same rule as `start_compute`: the final pass works on the full image.
+        // The worker publishes this scale with its result so that the map can
+        // later be reused only by computes of the same resolution.
+        let scale = if self.final_pass {
+            1.0
+        } else {
+            self.quality.scale()
         };
         let sensitivity = self.params.variance_sensitivity;
         let result = Arc::clone(&self.density_result);
@@ -101,6 +116,7 @@ impl App {
         let generation = density_generation.fetch_add(1, Ordering::AcqRel) + 1;
         *result.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *data.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.density_scale = 0.0;
         std::thread::spawn(move || {
             let (w, h) = src.dimensions();
             let density = filter::compute_density_map(&src, sensitivity);
@@ -109,7 +125,7 @@ impl App {
                 // a full clone of the density map (up to ~33 MB).
                 let image = filter::density_to_image(&density, w, h);
                 *data.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(density));
-                *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(image);
+                *result.lock().unwrap_or_else(|e| e.into_inner()) = Some((image, scale));
                 ctx.request_repaint();
             }
         });
@@ -162,7 +178,13 @@ fn run_compute_worker(
         let res = filter::apply_rgba(&src, &params);
         match res {
             Ok((dst_rgba, dots)) => {
-                if generation_is_current(&compute_generation, generation) {
+                // `apply_rgba` has no cancel token: without this check the
+                // result of a cancelled compute would still be published (as
+                // in the GTK worker). A generation change alone is not enough
+                // when the user just pressed Stop.
+                if generation_is_current(&compute_generation, generation)
+                    && !cancel.load(Ordering::Relaxed)
+                {
                     // Publish at least once so that the GUI sees a preview.
                     *progress.lock().unwrap_or_else(|e| e.into_inner()) = (1, 1);
                     *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(dst_rgba));

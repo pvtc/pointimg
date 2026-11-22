@@ -91,7 +91,9 @@ pub(crate) fn all(app: &crate::App) -> Vec<Command> {
             hint: pointimg::frontend::gettext("Échap"),
             enabled: computing,
             run: |app, _| {
-                app.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Same user cancellation as the Stop button and `Esc`: no
+                // restart when the worker stops.
+                app.cancel_compute();
                 app.notify(pointimg::frontend::gettext("Annulation…"));
             },
         },
@@ -175,8 +177,13 @@ pub(crate) fn all(app: &crate::App) -> Vec<Command> {
 /// Returns `Some(text)` as long as it stays open, `None` as soon as a command
 /// has been played or the user closed it (cross or `Esc`).
 pub(crate) fn show(app: &mut crate::App, ctx: &egui::Context, mut query: String) -> Option<String> {
-    // Enter triggers the first proposed command, as in every palette.
+    // Enter triggers the first proposed command, as in every palette. `Esc`
+    // closes it (the footer below announces both); `handle_shortcuts` handles
+    // the same key when the palette is closed, where it cancels the compute.
     let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return None;
+    }
     let commands = all(app);
     let filter = query.to_lowercase();
     let matching: Vec<&Command> = commands

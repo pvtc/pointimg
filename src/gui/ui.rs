@@ -30,10 +30,10 @@ use pointimg::frontend::{
 fn algorithm_label(algorithm: Algorithm) -> &'static str {
     match algorithm {
         Algorithm::Grid => frontend::gettext("Grille"),
-        Algorithm::Kmeans => "K-means",
-        Algorithm::Voronoi => "Voronoi (Lloyd)",
-        Algorithm::Quadtree => "Quadtree",
-        Algorithm::Halftone => "Halftone (rosette)",
+        Algorithm::Kmeans => frontend::gettext("K-means"),
+        Algorithm::Voronoi => frontend::gettext("Voronoi (Lloyd)"),
+        Algorithm::Quadtree => frontend::gettext("Quadtree"),
+        Algorithm::Halftone => frontend::gettext("Halftone (rosette)"),
     }
 }
 
@@ -150,9 +150,11 @@ impl eframe::App for App {
         self.collect_errors();
         self.expire_toasts(&ctx);
         self.handle_pending_open(&ctx);
+        // Shortcuts come first: `Esc` must see whether the palette is open
+        // before `show_palette` has had a chance to close it.
+        self.handle_shortcuts(&ctx);
         self.show_palette(&ctx);
         self.handle_cancel_and_debounce(&ctx);
-        self.handle_shortcuts(&ctx);
         self.handle_drag_and_drop(&ctx);
 
         let computing = self.computing.load(Ordering::Relaxed);
@@ -175,15 +177,21 @@ impl App {
     // ─── Lifecycle ───────────────────────────────────────────────────────────
 
     fn poll_worker_results(&mut self) {
-        if let Some(density) = self
+        if let Some((density, scale)) = self
             .density_result
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
             self.density_image = Some(density);
+            // The worker knows which source resolution it used: record it so
+            // that `start_compute` can reuse the map only at that scale.
+            self.density_scale = scale;
             self.density_texture = None;
         }
+        // Poll before `refresh_export_sizes`: a measurement published for the
+        // current result revision must not launch a second worker for it.
+        self.poll_export_sizes();
     }
 
     fn collect_errors(&mut self) {
@@ -210,18 +218,25 @@ impl App {
             let ms = start.elapsed().as_millis() as u64;
             self.last_compute_ms = Some(ms);
             let final_result = self.result_is_final.load(Ordering::Acquire);
-            self.status = if final_result {
-                frontend::gettext("Calcul terminé en {}.").replace("{}", &format_duration(ms))
-            } else {
-                frontend::gettext("Aperçu calculé — finalisation en cours…").to_string()
-            };
+            if !self.user_cancelled {
+                self.status = if final_result {
+                    frontend::gettext("Calcul terminé en {}.").replace("{}", &format_duration(ms))
+                } else {
+                    frontend::gettext("Aperçu calculé — finalisation en cours…").to_string()
+                };
+            }
+            // As in GTK, the full-resolution flag belongs to the compute that
+            // just finished; the next parameter change goes back to previews.
+            self.final_pass = false;
             if self.pending_commit {
                 self.commit_history();
                 self.pending_commit = false;
             }
         }
-        // A finished quick preview triggers the full resolution pass.
-        if !self.has_final_result()
+        // A finished quick preview triggers the full resolution pass — but a
+        // compute explicitly stopped by the user must stay stopped.
+        if !self.user_cancelled
+            && !self.has_final_result()
             && !self.computing.load(Ordering::Relaxed)
             && self.has_any_result()
         {
@@ -349,6 +364,7 @@ impl App {
             next: bool,
             reset: bool,
             palette: bool,
+            escape: bool,
             view_back: bool,
         }
         let keys = ctx.input(|i| {
@@ -381,6 +397,8 @@ impl App {
                 next: plain && i.key_pressed(egui::Key::ArrowRight),
                 reset: command && i.key_pressed(egui::Key::R),
                 palette: command && i.key_pressed(egui::Key::K),
+                // `Esc` works even while the palette's text field has focus.
+                escape: i.key_pressed(egui::Key::Escape),
             }
         });
 
@@ -403,7 +421,7 @@ impl App {
         if keys.quick_save {
             self.quick_export(ctx);
         }
-        if keys.copy && !wants_text {
+        if keys.copy && !wants_text && self.has_final_result() {
             self.copy_to_clipboard(ctx);
         }
         if keys.reset {
@@ -418,6 +436,17 @@ impl App {
             } else {
                 Some(String::new())
             };
+        }
+        if keys.escape {
+            // `Échap : fermer` is announced by the palette. When it is already
+            // closed, `Esc` cancels the compute like the GTK "Annuler le
+            // calcul" action. This runs before `show_palette` so that one key
+            // press has exactly one effect.
+            if self.palette.is_some() {
+                self.palette = None;
+            } else {
+                self.cancel_compute();
+            }
         }
         if keys.undo && !wants_text {
             self.undo(ctx);
@@ -463,6 +492,9 @@ impl App {
                 .dropped_files
                 .iter()
                 .map(|file| file.path().to_path_buf())
+                // Same filter as GTK: only image files we can decode, and
+                // folders (which enable `←`/`→` navigation), are accepted.
+                .filter(|path| path.is_dir() || frontend::is_supported_image(path))
                 .collect()
         });
         for path in dropped {
@@ -477,7 +509,11 @@ impl App {
     fn handle_cancel_and_debounce(&mut self, ctx: &egui::Context) {
         if self.cancel.load(Ordering::Relaxed) && !self.computing.load(Ordering::Relaxed) {
             self.cancel.store(false, Ordering::Relaxed);
-            self.start_compute(ctx);
+            // A user "Stop" is not a restart: leave the result as it is and
+            // keep the "Annulation…" status. `start_compute` clears the flag.
+            if !self.user_cancelled {
+                self.start_compute(ctx);
+            }
         }
         self.poll_finalize();
 
@@ -512,7 +548,7 @@ impl App {
         // The tooltip of the export button announces the resulting size, to
         // avoid opening the dialog just to discover it.
         let export_hint = match self
-            .poll_export_sizes()
+            .export_sizes
             .as_ref()
             .and_then(exports::export_comparison)
         {
@@ -533,8 +569,7 @@ impl App {
                 ui.separator();
                 if computing {
                     if ui.button(frontend::gettext("Stop")).clicked() {
-                        self.cancel.store(true, Ordering::Relaxed);
-                        self.status = frontend::gettext("Annulation…").to_string();
+                        self.cancel_compute();
                     }
                     ui.spinner();
                 } else if ui.button(frontend::gettext("Recalculer")).clicked() {
@@ -1332,7 +1367,10 @@ impl App {
         if self.preset_thumbnails.is_some() {
             return;
         }
-        let textures = filter::builtin_presets()
+        // Collect into `Vec<Option<_>>`, not `Option<Vec<_>>`: a missing file
+        // is a `None` *entry* (the list falls back to names where needed), not
+        // a failed scan that would be retried on every frame.
+        let textures: Vec<Option<egui::TextureHandle>> = filter::builtin_presets()
             .iter()
             .enumerate()
             .map(|(index, _)| {
@@ -2122,24 +2160,24 @@ fn show_dithering_selector(ui: &mut egui::Ui, dithering: &mut Dithering) {
         ),
         (
             Dithering::FloydSteinberg,
-            "Floyd-Steinberg",
+            frontend::gettext("Floyd-Steinberg"),
             frontend::gettext(
                 "Diffusion de l'erreur : dégradés préservés, motif légèrement « verreux »",
             ),
         ),
         (
             Dithering::Riemersma,
-            "Riemersma",
+            frontend::gettext("Riemersma"),
             frontend::gettext("Diffusion à queue longue : moins de vers, motif plus lisse"),
         ),
         (
             Dithering::Bayer4,
-            "Bayer 4×4",
+            frontend::gettext("Bayer 4×4"),
             frontend::gettext("Tramage ordonné : rendu « pixel art », sans diffusion d'erreur"),
         ),
         (
             Dithering::Bayer8,
-            "Bayer 8×8",
+            frontend::gettext("Bayer 8×8"),
             frontend::gettext("Tramage ordonné plus fin : motif de trame 8×8"),
         ),
     ];

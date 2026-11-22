@@ -225,7 +225,9 @@ pub(crate) struct App {
     // Preview density map, computed outside the GUI thread.
     pub density_image: Option<ImgGrayImage>,
     pub density_texture: Option<egui::TextureHandle>,
-    pub density_result: Arc<Mutex<Option<ImgGrayImage>>>,
+    /// Result published by the density worker, with the scale of the source it
+    /// was computed from (1.0 = full resolution).
+    pub density_result: Arc<Mutex<Option<(ImgGrayImage, f32)>>>,
     pub density_data: Arc<Mutex<Option<Arc<Vec<f32>>>>>,
     /// Scale of the image used by the current compute (1.0 = full resolution).
     pub density_scale: f32,
@@ -237,6 +239,11 @@ pub(crate) struct App {
     pub computing: Arc<AtomicBool>,
     // Cancel token
     pub cancel: Arc<AtomicBool>,
+    /// The last cancellation was an explicit "Stop" from the user, not the
+    /// cancel-and-restart used by a parameter change. A user cancellation must
+    /// leave the result stopped (and the "Annulation…" status visible) instead
+    /// of being turned into a new compute by `handle_cancel_and_debounce`.
+    pub user_cancelled: bool,
     // Identifies the last requested compute. Obsolete workers publish nothing.
     pub compute_generation: Arc<AtomicU64>,
     // Identifies the last requested density map.
@@ -360,6 +367,7 @@ impl Default for App {
             progress: Default::default(),
             computing: Default::default(),
             cancel: Default::default(),
+            user_cancelled: false,
             compute_generation: Default::default(),
             density_generation: Default::default(),
             compute_error: Default::default(),
@@ -484,6 +492,8 @@ impl App {
             return;
         }
         if self.computing.load(Ordering::Relaxed) {
+            // A recompute supersedes a pending "Stop": a new result is wanted.
+            self.user_cancelled = false;
             self.cancel.store(true, Ordering::Relaxed);
         }
         self.final_pass = true;

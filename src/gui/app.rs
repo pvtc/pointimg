@@ -145,6 +145,9 @@ impl App {
         // Invalidate workers before replacing the source. An old worker may
         // still be unwinding, but it must not publish its result.
         self.compute_generation.fetch_add(1, Ordering::AcqRel);
+        // A new image invalidates any pending Stop: the loader starts its own
+        // compute right after this.
+        self.user_cancelled = false;
         self.cancel.store(true, Ordering::Release);
         self.finalize_at = None;
         self.final_pass = false;
@@ -207,10 +210,30 @@ impl App {
 
     // ─── Presets ─────────────────────────────────────────────────────────────
 
+    /// User-requested cancellation (Stop button, `Esc`, palette command).
+    ///
+    /// Unlike the cancel-and-restart of a parameter change, no new compute is
+    /// launched when the worker stops: `user_cancelled` tells
+    /// `handle_cancel_and_debounce` to leave the result alone.
+    pub(crate) fn cancel_compute(&mut self) {
+        if !self.computing.load(Ordering::Relaxed) {
+            return;
+        }
+        self.user_cancelled = true;
+        self.status = frontend::gettext("Annulation…").to_string();
+        self.cancel.store(true, Ordering::Release);
+        // Neither the debounce nor the pending finalization may resurrect a
+        // compute the user explicitly stopped.
+        self.last_param_change = None;
+        self.finalize_at = None;
+    }
+
     /// Cancels then restarts the current compute (the new compute takes over).
     pub(crate) fn trigger_compute(&mut self, ctx: &egui::Context) {
         if self.computing.load(Ordering::Relaxed) {
-            // Cancel the compute in progress, then restart
+            // Cancel the compute in progress, then restart. This is not a user
+            // "Stop": the pending result must still be replaced.
+            self.user_cancelled = false;
             self.cancel.store(true, Ordering::Relaxed);
             // The cached dots belong to the previous parameter set and must not
             // be offered for SVG export while the replacement is pending.
@@ -242,11 +265,13 @@ impl App {
 
     pub(crate) fn cycle_preset(&mut self, delta: i32, ctx: &egui::Context) {
         let total = filter::builtin_presets().len() as i32;
-        let current = self.preset_index().map_or(-1, |index| index as i32);
-        let next = (current + delta).rem_euclid(total + 1);
-        if next < 0 {
+        if total == 0 {
             return;
         }
+        // `-1` stands for "Personnalisé"; `rem_euclid(total)` wraps both ends,
+        // so the preset after the last one is the first one again.
+        let current = self.preset_index().map_or(-1, |index| index as i32);
+        let next = (current + delta).rem_euclid(total);
         self.apply_preset(next as usize, ctx);
     }
 
@@ -335,6 +360,9 @@ impl App {
         }
         self.last_committed = Some(prev.params.clone());
         self.params = prev.params;
+        // `bg_color` may differ: the flattened source must match the restored
+        // parameters (same rebuild as `apply_preset`/`reset_params`).
+        self.refresh_src_rgb(ctx);
         if self.computing.load(Ordering::Relaxed) {
             self.cancel.store(true, Ordering::Relaxed);
         }
@@ -357,6 +385,8 @@ impl App {
         }
         self.last_committed = Some(next.params.clone());
         self.params = next.params;
+        // `bg_color` may differ: rebuild the flattened source as for undo.
+        self.refresh_src_rgb(ctx);
         if self.computing.load(Ordering::Relaxed) {
             self.cancel.store(true, Ordering::Relaxed);
         }
