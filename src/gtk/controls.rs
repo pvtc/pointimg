@@ -352,10 +352,10 @@ pub(crate) struct Widgets {
 fn algos() -> [&'static str; 5] {
     [
         pointimg::frontend::gettext("Grille"),
-        "K-means",
-        "Voronoi (Lloyd)",
-        "Quadtree",
-        "Halftone (rosette)",
+        pointimg::frontend::gettext("K-means"),
+        pointimg::frontend::gettext("Voronoi (Lloyd)"),
+        pointimg::frontend::gettext("Quadtree"),
+        pointimg::frontend::gettext("Halftone (rosette)"),
     ]
 }
 fn algo_help() -> [&'static str; 5] {
@@ -381,7 +381,7 @@ fn shapes() -> [&'static str; 4] {
     [
         pointimg::frontend::gettext("Cercle"),
         pointimg::frontend::gettext("Carré"),
-        "Ellipse",
+        pointimg::frontend::gettext("Ellipse"),
         pointimg::frontend::gettext("Polygone"),
     ]
 }
@@ -390,7 +390,7 @@ fn views() -> [&'static str; 5] {
         pointimg::frontend::gettext("Comparaison"),
         pointimg::frontend::gettext("Côte à côte"),
         pointimg::frontend::gettext("Résultat"),
-        "Source",
+        pointimg::frontend::gettext("Source"),
         pointimg::frontend::gettext("Carte de densité"),
     ]
 }
@@ -568,7 +568,7 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
     let shortcuts = adw::Window::new();
 
     let preset_combo = combo_row(
-        "Preset",
+        pointimg::frontend::gettext("Preset"),
         &[pointimg::frontend::gettext("Personnalisé")],
         None,
     );
@@ -683,7 +683,7 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
     let mut iterations_slider = ValueSlider::new(1.0, 100.0, 0, Curve::Linear);
 
     let halftone_mode = combo_row(
-        "Mode",
+        pointimg::frontend::gettext("Mode"),
         &[
             pointimg::frontend::gettext("CMJN (rosette)"),
             pointimg::frontend::gettext("Couleurs dominantes"),
@@ -712,10 +712,10 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
     );
     let dominant_box = rows_box(&[&dominant_n, &dominant_angle]);
     let screening = combo_row(
-        "Screening",
+        pointimg::frontend::gettext("Screening"),
         &[
             pointimg::frontend::gettext("AM (grille)"),
-            "FM (blue noise)",
+            pointimg::frontend::gettext("FM (blue noise)"),
         ],
         Some(pointimg::frontend::gettext(
             "AM : la taille du dot code l'encre. FM : c'est la densité qui la code.",
@@ -777,7 +777,7 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
         2,
     );
     let ellipse_angle = spin_row(
-        "Angle",
+        pointimg::frontend::gettext("Angle"),
         Some("°"),
         pointimg::frontend::gettext("Rotation de l'ellipse en degrés."),
         -180.0,
@@ -812,13 +812,13 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
     // Dithering is chosen among four algorithms: Floyd-Steinberg,
     // Riemersma, Bayer 4×4 and Bayer 8×8, in addition to "Aucun".
     let dithering = combo_row(
-        "Dithering",
+        pointimg::frontend::gettext("Dithering"),
         &[
             pointimg::frontend::gettext("Aucun"),
-            "Floyd-Steinberg",
-            "Riemersma",
-            "Bayer 4×4",
-            "Bayer 8×8",
+            pointimg::frontend::gettext("Floyd-Steinberg"),
+            pointimg::frontend::gettext("Riemersma"),
+            pointimg::frontend::gettext("Bayer 4×4"),
+            pointimg::frontend::gettext("Bayer 8×8"),
         ],
         Some(pointimg::frontend::gettext(
             "Tramage de la palette quantifiée",
@@ -902,7 +902,7 @@ pub(crate) fn build() -> (adw::ToastOverlay, Rc<Widgets>) {
     let quality_badge = gtk::Label::new(None);
     quality_badge.add_css_class("dim-label");
 
-    let src_pane = preview_pane("Source");
+    let src_pane = preview_pane(pointimg::frontend::gettext("Source"));
     let dst_pane = preview_pane(pointimg::frontend::gettext("Résultat"));
     let density_pane = preview_pane(pointimg::frontend::gettext("Carte de densité"));
     let compare_pane = crate::compare::build_pane();

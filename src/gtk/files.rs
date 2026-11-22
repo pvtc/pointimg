@@ -383,7 +383,8 @@ pub(crate) fn save_svg(path: PathBuf, state: &Rc<RefCell<State>>, widgets: &Rc<W
         (
             st.last_dots.clone(),
             // Keep the source only for the fallback path (no cached dots).
-            st.last_dots.is_none().then(|| src.clone()),
+            // `src_rgb` is an `Arc`: this shares the pixels with the state.
+            st.last_dots.is_none().then(|| Arc::clone(src)),
             dims,
             st.params.clone(),
             st.tx.clone(),
@@ -403,7 +404,7 @@ pub(crate) fn save_svg(path: PathBuf, state: &Rc<RefCell<State>>, widgets: &Rc<W
         let rendered = match dots.as_deref() {
             Some(dots) => filter::render_svg_from_dots(dims.0, dims.1, dots, &params),
             None => match src.as_ref() {
-                Some(src) => filter::render_svg(src, &params),
+                Some(src) => filter::render_svg(src.as_ref(), &params),
                 None => Err(anyhow::anyhow!(frontend::gettext("Image vide"))),
             },
         };

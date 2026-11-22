@@ -113,7 +113,9 @@ pub(crate) struct State {
     pub params: FilterParams,
 
     pub src_dynamic: Option<DynamicImage>,
-    pub src_rgb: Option<RgbImage>,
+    /// Flattened source, shared instead of cloned: the comparison pane
+    /// refreshes it several times per second.
+    pub src_rgb: Option<Arc<RgbImage>>,
     pub src_path: Option<PathBuf>,
     /// Last folder used to open/save (then offered by the file dialogs).
     pub last_dir: Option<PathBuf>,
@@ -257,15 +259,18 @@ impl State {
     }
 
     /// Image used for the computes, downsampled if the preview is in fast
-    /// mode.
-    pub fn compute_source(&self) -> Option<RgbImage> {
-        let src = self.src_rgb.as_ref()?;
+    /// mode. Only the downsampled copy is new: the full source stays shared.
+    pub fn compute_source(&self) -> Option<Arc<RgbImage>> {
+        let src = Arc::clone(self.src_rgb.as_ref()?);
         if self.final_pass {
-            return Some(src.clone());
+            return Some(src);
         }
         // Same downsampling as egui: comparing two previews would make no
         // sense if they did not show the same pixels.
-        Some(pointimg::frontend::downsample(src, self.quality.scale()))
+        Some(Arc::new(pointimg::frontend::downsample(
+            src.as_ref(),
+            self.quality.scale(),
+        )))
     }
 
     /// Index of the current image in the folder navigation.

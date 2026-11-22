@@ -74,6 +74,24 @@ fn show_recent_images(state: &Rc<RefCell<State>>, widgets: &Rc<controls::Widgets
     widgets.status_bar.empty_extra.append(&group);
 }
 
+// The breakpoint and the user's clicks drive the same two properties. Setting
+// one of them emits the signal handled by the other side of the mirror, so a
+// reentrancy guard is needed: without it, the breakpoint's `active = true`
+// setter is immediately undone by `connect_toggled` folding the panel back.
+thread_local! {
+    static SYNCING_PANEL: RefCell<bool> = const { RefCell::new(false) };
+}
+
+/// Runs one side of the panel mirror, ignoring the signal it echoes back.
+fn sync_panel(sync: impl FnOnce()) {
+    if SYNCING_PANEL.with(|flag| *flag.borrow()) {
+        return;
+    }
+    SYNCING_PANEL.with(|flag| *flag.borrow_mut() = true);
+    sync();
+    SYNCING_PANEL.with(|flag| *flag.borrow_mut() = false);
+}
+
 /// Below 900 px of width, the preview and the settings panel can no longer sit
 /// side by side: the panel folds above the preview and a button in the header
 /// makes it findable again.
@@ -103,10 +121,10 @@ fn install_breakpoint(window: &adw::ApplicationWindow, widgets: &controls::Widge
     // panel back, and the swipe gesture reopens it.
     widgets.window.panel_toggle.connect_toggled({
         let split = widgets.window.split.clone();
-        move |toggle| split.set_collapsed(!toggle.is_active())
+        move |toggle| sync_panel(|| split.set_collapsed(!toggle.is_active()))
     });
     widgets.window.split.connect_collapsed_notify({
         let toggle = widgets.window.panel_toggle.clone();
-        move |split| toggle.set_active(!split.is_collapsed())
+        move |split| sync_panel(|| toggle.set_active(!split.is_collapsed()))
     });
 }

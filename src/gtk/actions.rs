@@ -147,6 +147,9 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
 /// Schedules finalization at full resolution after a short period of
 /// inactivity.
 fn schedule_finalize(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
+    // A full pass explicitly requested (or already armed through
+    // `restart_pending`) replaces the automatic finalization: don't queue a
+    // second one that would recompute the same image twice.
     if state.borrow().computes_full_resolution() {
         return;
     }
@@ -179,7 +182,7 @@ pub(crate) fn start_density(state: &Rc<RefCell<State>>) {
     };
     std::thread::spawn(move || {
         let (w, h) = src.dimensions();
-        let data = filter::compute_density_map(&src, sensitivity);
+        let data = filter::compute_density_map(src.as_ref(), sensitivity);
         let image = filter::density_to_image(&data, w, h);
         let _ = tx.send_blocking(Msg::Density {
             generation,
@@ -271,10 +274,14 @@ pub(crate) fn finish_load(
         if let Some(id) = st.finalize_pending.take() {
             id.remove();
         }
+        // A new image must not inherit a full-resolution pass requested for
+        // the previous one: its old worker is rejected by the generation
+        // guard, so nothing else would clear this flag.
+        st.final_pass = false;
         let rgb = filter::flatten_to_rgb(&image, st.params.bg_color);
         let dims = rgb.dimensions();
         st.src_dynamic = Some(image);
-        st.src_rgb = Some(rgb);
+        st.src_rgb = Some(Arc::new(rgb));
         st.src_path = Some(path.clone());
         // Desktop recent document: this is what feeds the "Recent images"
         // group of the welcome state at the next launch.
@@ -364,7 +371,7 @@ pub(crate) fn refresh_src_rgb(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>)
         let Some(img) = st.src_dynamic.as_ref() else {
             return;
         };
-        filter::flatten_to_rgb(img, st.params.bg_color)
+        Arc::new(filter::flatten_to_rgb(img, st.params.bg_color))
     };
     {
         let mut st = state.borrow_mut();
@@ -607,10 +614,24 @@ pub(crate) fn vary_seed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
 
 /// Copies the current result to the clipboard.
 pub(crate) fn copy_to_clipboard(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    let Some(result) = state.borrow().result.clone() else {
+    let (result, final_result) = {
+        let st = state.borrow();
+        (st.result.clone(), st.result_is_final)
+    };
+    let Some(result) = result else {
         preview::notify(state, widgets, &frontend::msg::nothing_to_copy());
         return;
     };
+    // Same guard as the export: a fast preview is not a deliverable image,
+    // whether the copy comes from the menu or from Ctrl+C.
+    if !final_result {
+        preview::notify_error(
+            state,
+            widgets,
+            frontend::gettext("Rendu en pleine résolution en cours — réessayez dans un instant."),
+        );
+        return;
+    }
     let texture = preview::rgba_to_texture(&result);
     // The clipboard is a service of the display: we go through the window to
     // be sure of being on the right display.
@@ -682,7 +703,13 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
                 st.computing = false;
                 st.compute_start = None;
                 st.result_is_final = full_resolution;
-                st.final_pass = false;
+                // A result from the worker captured before "Recalculer" can
+                // arrive while a full pass is armed (`restart_pending`). It
+                // is a preview, but it must not cancel the full pass: keep
+                // `final_pass` so `maybe_restart` starts it at full size.
+                if full_resolution {
+                    st.final_pass = false;
+                }
                 st.last_compute_ms = Some(elapsed_ms);
                 st.result_revision += 1;
                 st.status = if full_resolution {
@@ -722,7 +749,11 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
                 let mut st = state.borrow_mut();
                 st.computing = false;
                 st.compute_start = None;
-                st.final_pass = false;
+                // A cancelled preview must not disarm a full pass requested
+                // in the meantime; `maybe_restart` needs that flag.
+                if !st.restart_pending {
+                    st.final_pass = false;
+                }
                 if cancelled && st.user_cancelled {
                     st.status = frontend::gettext("Calcul annulé.").to_string();
                 } else if !cancelled {
@@ -814,13 +845,16 @@ fn maybe_restart(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
         }
     };
     if restart {
+        // `final_pass` is kept across the stale result that ended the
+        // previous worker: `start_compute` reads it to choose the resolution
+        // of this new compute.
         start_compute(state, widgets);
     }
 }
 
 /// Body of the compute thread.
 fn run_worker(
-    src: RgbImage,
+    src: Arc<RgbImage>,
     params: FilterParams,
     density: Option<Arc<Vec<f32>>>,
     cancel: Arc<AtomicBool>,
@@ -832,7 +866,7 @@ fn run_worker(
     let elapsed = || started.elapsed().as_millis() as u64;
 
     if params.transparent || params.algorithm == Algorithm::Halftone {
-        match filter::apply_rgba(&src, &params) {
+        match filter::apply_rgba(src.as_ref(), &params) {
             Ok((image, dots)) => {
                 let msg = if cancel.load(Ordering::SeqCst) {
                     Msg::Failed {
@@ -879,9 +913,9 @@ fn run_worker(
     };
 
     let result = if let Some(density) = density.as_deref() {
-        filter::apply_with_progress_cached(&src, &params, &cancel, density, &mut publish)
+        filter::apply_with_progress_cached(src.as_ref(), &params, &cancel, density, &mut publish)
     } else {
-        filter::apply_with_progress(&src, &params, &cancel, &mut publish)
+        filter::apply_with_progress(src.as_ref(), &params, &cancel, &mut publish)
     };
 
     match result {

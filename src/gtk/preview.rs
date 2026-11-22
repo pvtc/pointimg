@@ -85,7 +85,11 @@ pub(crate) fn rgba_to_texture(img: &RgbaImage) -> gtk::gdk::Texture {
 // ─── Textures ────────────────────────────────────────────────────────────────
 
 pub(crate) fn refresh_source_texture(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    let texture = state.borrow().src_rgb.as_ref().map(texture_from_rgb);
+    let texture = state
+        .borrow()
+        .src_rgb
+        .as_ref()
+        .map(|img| texture_from_rgb(img));
     // Do not hold a `borrow_mut` during `set_paintable` (GTK setters can
     // emit synchronous signals).
     match texture {
@@ -465,11 +469,10 @@ fn window_subtitle(state: &State) -> String {
 // ─── Actions and status bar ──────────────────────────────────────────────────
 
 pub(crate) fn refresh_actions(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    let (computing, has_result, final_result, undoable, redoable) = {
+    let (computing, final_result, undoable, redoable) = {
         let st = state.borrow();
         (
             st.computing,
-            st.result.is_some(),
             st.result.is_some() && st.result_is_final && !st.computing,
             !st.history.is_empty() || st.pending_commit,
             !st.future.is_empty(),
@@ -486,10 +489,7 @@ pub(crate) fn refresh_actions(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>)
     widgets.window.redo.set_sensitive(redoable);
     // Only the full-resolution render is exported: in fast preview mode, the
     // export waits for the automatic finalization.
-    widgets
-        .window
-        .export
-        .set_sensitive(has_result && !computing);
+    widgets.window.export.set_sensitive(final_result);
     widgets
         .window
         .export
@@ -695,6 +695,9 @@ pub(crate) fn refresh_compare(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>)
     let (source, result, has_image, stale) = {
         let st = state.borrow();
         (
+            // Both images are shared: at 8 Mpx the source alone weighs
+            // ~24 MB, and this runs on every preview message. Cairo only
+            // needs a borrow, so clone the handle, never the pixels.
             st.src_rgb.clone(),
             st.result.clone(),
             st.src_rgb.is_some(),
@@ -703,7 +706,7 @@ pub(crate) fn refresh_compare(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>)
     };
     compare::refresh(
         &widgets.preview.compare_pane,
-        source.as_ref(),
+        source.as_deref(),
         result.as_deref(),
         has_image,
         stale,
