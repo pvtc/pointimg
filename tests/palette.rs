@@ -62,6 +62,50 @@ fn palette_reduces_distinct_colors_in_svg() {
     );
 }
 
+/// With `--gamma`, the raster path quantizes in linear space before encoding
+/// back to sRGB. The SVG must use those very colors: quantizing its already
+/// sRGB dots produced a different palette in the two exports of the same image.
+#[test]
+fn gamma_palette_svg_colors_are_the_raster_colors() {
+    use std::collections::HashSet;
+
+    let img = gradient_rgb(120, 120);
+    let params = FilterParams {
+        algorithm: Algorithm::Grid,
+        cols: 16,
+        gamma_correct: true,
+        palette_size: Some(4),
+        rng_seed: Some(1),
+        ..FilterParams::default()
+    };
+
+    let (raster, _) = filter::apply_rgba(&img, &params).unwrap();
+    let png_colors: HashSet<String> = raster
+        .pixels()
+        .map(|p| format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]))
+        .collect();
+    let svg = filter::render_svg(&img, &params).unwrap();
+    let svg_colors: HashSet<String> = svg
+        .lines()
+        .filter(|line| !line.starts_with("  <rect width="))
+        .filter_map(|line| {
+            let start = line.find("fill=\"#")? + 6;
+            Some(line[start..start + 7].to_string())
+        })
+        .collect();
+
+    assert!(
+        svg_colors.len() > 1,
+        "la palette doit produire plusieurs couleurs"
+    );
+    for color in &svg_colors {
+        assert!(
+            png_colors.contains(color),
+            "couleur SVG {color} absente du PNG (quantification gamma divergente)"
+        );
+    }
+}
+
 #[test]
 fn halftone_palette_quantizes_raster_and_svg_dots_alike() {
     use pointimg::filter::HalftoneMode;

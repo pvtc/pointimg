@@ -1,4 +1,5 @@
 use crate::filter::HalftoneMode;
+use crate::filter::gamma;
 use crate::filter::params::{Algorithm, Dot, DotShape, FilterParams, validate_params};
 use crate::filter::render::quantize_dots;
 use crate::filter::util::flatten_to_rgb;
@@ -33,7 +34,30 @@ pub fn render_svg_from_dots(w: u32, h: u32, dots: &[Dot], params: &FilterParams)
     // Avoid cloning dots when no quantization is needed.
     let quantized: Vec<Dot>;
     let dots_final: &[Dot] = if let Some(n_colors) = params.palette_size {
-        quantized = quantize_dots(dots, n_colors.max(2));
+        let n_colors = n_colors.max(2);
+        if params.gamma_correct {
+            // With `--gamma` the raster pipeline computes and quantizes in
+            // linear space, then re-encodes to sRGB. Quantizing the already
+            // sRGB dot colors here produced a different palette in the SVG.
+            // Go through linear space as the raster path does, then come back
+            // to sRGB for the `fill` attributes.
+            let linear: Vec<Dot> = dots
+                .iter()
+                .map(|dot| Dot {
+                    color: gamma::srgb_to_linear_rgb(dot.color),
+                    ..*dot
+                })
+                .collect();
+            quantized = quantize_dots(&linear, n_colors)
+                .into_iter()
+                .map(|dot| Dot {
+                    color: gamma::linear_to_srgb_rgb(dot.color),
+                    ..dot
+                })
+                .collect();
+        } else {
+            quantized = quantize_dots(dots, n_colors);
+        }
         &quantized
     } else {
         dots
