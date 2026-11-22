@@ -26,6 +26,17 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> f32 {
 }
 
 #[test]
+fn wgpu_backend_is_compiled_in() {
+    // `wgpu::Instance::new` panics when the `gpu` feature was built without
+    // any backend feature; without this test the regression only surfaced as
+    // a panic inside the parity test, on a single platform.
+    assert!(
+        !wgpu::Instance::enabled_backend_features().is_empty(),
+        "la feature gpu ne compile aucun backend wgpu"
+    );
+}
+
+#[test]
 fn gpu_density_map_matches_cpu() {
     if !gpu::gpu_available() {
         assert!(
