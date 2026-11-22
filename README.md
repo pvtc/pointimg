@@ -96,6 +96,9 @@ pointimg -i photo.jpg -o result.png --output-profile display-p3.icc
 # Grid, black background
 pointimg -i photo.jpg -o result.png --algorithm grid --cols 60 --bg black
 
+# Grid with an explicit gap between the dots (0 = touching, 0.9 = tiny)
+pointimg -i photo.jpg -o result.png --algorithm grid --cols 60 --grid-gap 0.5
+
 # Custom hex background
 pointimg -i photo.jpg -o result.png --bg "#1a1a2e"
 
@@ -154,8 +157,11 @@ For safety, images are limited to 8,388,608 pixels and 65,535 pixels per side.
 The pipeline also rejects invalid or non-finite values before processing: up to
 100,000 points (50,000 for K-means/Voronoi), 8,192 grid columns, 100 iterations,
 and a palette of 2 to 256 colors. `num_points`, `iterations`, `variance_sensitivity`, and `max_boost` are
-used by K-means/Voronoi/Quadtree; `cols` and `grid-angle` are Grid-only. The
-halftone frequency and halftone radii apply only to the halftone algorithm.
+used by K-means/Voronoi/Quadtree; `cols`, `grid-angle` and `grid-gap` are
+Grid-only (`grid-gap` sets the empty fraction of a cell, from 0 = touching dots
+to 0.9; default 0.2). The halftone frequency and halftone radii apply only to
+the halftone algorithm. In the GUIs, settings that cannot affect the selected
+algorithm stay visible but are greyed out.
 
 Images exceeding 8,388,608 pixels or 65,535 pixels per side are automatically
 downscaled while preserving aspect ratio, with a warning in the GUI and CLI

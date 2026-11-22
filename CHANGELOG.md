@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`--grid-gap` / "Square spacing"**: the empty space between Grid dots is
+  now directly adjustable as a fraction of a cell (`0` = touching dots, `0.9`
+  = tiny dots, default `0.2` = the historical `0.4 × cell` radius cap). Old
+  presets without the key keep the old rendering. The setting is exposed in
+  both GUIs and is disabled outside the Grid algorithm.
 - **Flatpak manifest** for the GTK4 front-end
   (`packaging/flatpak/`), with vendored `cargo-sources.json`. It removes the
   dependency on the host's glibc/GTK version and is the portable Linux

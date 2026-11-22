@@ -101,6 +101,9 @@ pointimg -i photo.jpg -o result.png --output-profile display-p3.icc
 # Grille, fond noir
 pointimg -i photo.jpg -o result.png --algorithm grid --cols 60 --bg black
 
+# Grille avec un espacement explicite entre les points (0 = contacts, 0,9 = minuscules)
+pointimg -i photo.jpg -o result.png --algorithm grid --cols 60 --grid-gap 0.5
+
 # Fond hexadécimal personnalisé
 pointimg -i photo.jpg -o result.png --bg "#1a1a2e"
 
@@ -160,9 +163,12 @@ Pour protéger la mémoire, les images sont limitées à 8 388 608 pixels et à
 le traitement : 100 000 points maximum, 50 000 pour K-means/Voronoi, 8 192
 colonnes, 100 itérations et une
 palette de 2 à 256 couleurs. `num_points`, `iterations`, `variance_sensitivity`
-et `max_boost` concernent K-means/Voronoi/Quadtree ; `cols` et `grid-angle`
-concernent uniquement Grid. La fréquence et les rayons halftone ne sont utilisés
-que par l’algorithme halftone.
+et `max_boost` concernent K-means/Voronoi/Quadtree ; `cols`, `grid-angle` et
+`grid-gap` concernent uniquement Grid (`grid-gap` fixe la fraction vide d'une
+cellule, de 0 = points qui se touchent à 0,9 ; 0,2 par défaut). La fréquence et
+les rayons halftone ne sont utilisés que par l'algorithme halftone. Dans les
+interfaces, les réglages sans effet sur l'algorithme choisi restent visibles
+mais sont grisés.
 
 Les presets actuels contiennent `preset_version = 1` et une table TOML
 `[params]`. Les presets plus anciens, dont les paramètres sont à la racine,

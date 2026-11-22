@@ -75,6 +75,12 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Ajouté
 
+- **`--grid-gap` / « Espacement des carrés »** : l'espace vide entre les points
+  du Grid est désormais réglable directement en fraction de cellule (`0` =
+  points qui se touchent, `0.9` = points minuscules, `0.2` par défaut =
+  l'ancien plafond de `0,4 × cellule`). Les anciens presets sans cette clé
+  gardent le rendu historique. Le réglage est présent dans les deux interfaces
+  et désactivé hors de l'algorithme Grid.
 - **Manifest Flatpak** pour la GUI GTK4 (`packaging/flatpak/`), avec
   `cargo-sources.json` vendorisé. Il supprime la dépendance à la glibc/GTK de
   l'hôte et devient la distribution Linux portable. Un job CI valide le
