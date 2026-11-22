@@ -143,7 +143,7 @@ msgstr "Fit to window"
 msgid "Algorithme"
 msgstr "Algorithm"
 
-#: src/frontend.rs:678
+#: src/frontend.rs:688
 msgid "Algorithme : {} → {}"
 msgstr "Algorithm: {} → {}"
 
@@ -229,7 +229,7 @@ msgstr "Cancel current computation"
 msgid "Annulé"
 msgstr "Canceled"
 
-#: src/frontend.rs:439
+#: src/frontend.rs:449
 msgid "Annulé."
 msgstr "Canceled."
 
@@ -246,7 +246,7 @@ msgstr "Preview _previous"
 msgid "Aperçu calculé — finalisation en cours…"
 msgstr "Preview computed — finalizing…"
 
-#: src/frontend.rs:427
+#: src/frontend.rs:437
 msgid "aperçu obsolète — recalcul en cours"
 msgstr "stale preview — recomputing"
 
@@ -259,8 +259,8 @@ msgstr "Previous preview"
 msgid "aperçu rapide"
 msgstr "quick preview"
 
-#: src/gtk/actions.rs:125
-#: src/gui/compute.rs:80
+#: src/gtk/actions.rs:121
+#: src/gui/compute.rs:76
 msgid "Aperçu rapide en cours…"
 msgstr "Quick preview in progress…"
 
@@ -289,7 +289,7 @@ msgstr "None"
 msgid "Aucun fichier d'entrée trouvé pour '{}'"
 msgstr "No input file found for '{}'"
 
-#: src/frontend.rs:459
+#: src/frontend.rs:469
 msgid "Aucun résultat à copier."
 msgstr "No result to copy."
 
@@ -312,8 +312,8 @@ msgstr "No command matches."
 msgid "Aucune image"
 msgstr "No image"
 
-#: src/frontend.rs:1457
-#: src/frontend.rs:568
+#: src/frontend.rs:1477
+#: src/frontend.rs:578
 msgid "Aucune image dans {}"
 msgstr "No image in {}"
 
@@ -358,7 +358,7 @@ msgstr "Computation"
 msgid "Calcul annulé."
 msgstr "Computation canceled."
 
-#: src/frontend.rs:423
+#: src/frontend.rs:433
 msgid "Calcul en cours…"
 msgstr "Computation in progress…"
 
@@ -462,7 +462,7 @@ msgstr "CMYK is valid"
 msgid "Colonnes"
 msgstr "Columns"
 
-#: src/frontend.rs:688
+#: src/frontend.rs:698
 msgid "Colonnes : {} → {}"
 msgstr "Columns: {} → {}"
 
@@ -507,7 +507,7 @@ msgstr "Copy image to clipboard (Ctrl+C)"
 msgid "Correction gamma"
 msgstr "Gamma correction"
 
-#: src/frontend.rs:707
+#: src/frontend.rs:717
 msgid "Correction gamma modifiée"
 msgstr "Gamma correction modified"
 
@@ -623,7 +623,7 @@ msgstr "Dithering"
 msgid "Dominant"
 msgstr "Dominant"
 
-#: src/frontend.rs:563
+#: src/frontend.rs:573
 msgid "Dossier illisible : {}"
 msgstr "Unreadable folder: {}"
 
@@ -660,8 +660,8 @@ msgid "Entrée : première commande · Échap : fermer"
 msgstr "Enter: first command · Esc: close"
 
 #: src/gtk/actions.rs:891
-#: src/gtk/actions.rs:934
-#: src/gui/compute.rs:171
+#: src/gtk/actions.rs:940
+#: src/gui/compute.rs:163
 msgid "Erreur : {e}"
 msgstr "Error: {e}"
 
@@ -732,12 +732,12 @@ msgid "Espace"
 msgstr "Space"
 
 #: src/gtk/controls.rs:666
-msgid "Espace vide entre deux points, en fraction de cellule (algorithme Grille)."
-msgstr "Empty space between two dots, as a fraction of a cell (Grid algorithm)."
+msgid "Espace vide entre deux points, en fraction de cellule (algorithme Grille). Les rayons et le boost sont plafonnés par cet espacement."
+msgstr "Empty space between two dots, as a fraction of a cell (Grid algorithm). Radii and boost are capped by this spacing."
 
 #: src/gui/ui.rs:1045
-msgid "Espace vide entre deux points, en fraction de cellule. 0 = points qui se touchent."
-msgstr "Empty space between two dots, as a fraction of a cell. 0 = touching dots."
+msgid "Espace vide entre deux points, en fraction de cellule. 0 = points qui se touchent. Les rayons et le boost sont plafonnés par cet espacement."
+msgstr "Empty space between two dots, as a fraction of a cell. 0 = touching dots. Radii and boost are capped by this spacing."
 
 #: src/gtk/controls.rs:664
 #: src/gui/ui.rs:1041
@@ -857,7 +857,7 @@ msgstr "FM (blue noise)"
 msgid "Fond et rendu"
 msgstr "Background and rendering"
 
-#: src/frontend.rs:704
+#: src/frontend.rs:714
 msgid "Fond modifié"
 msgstr "Background modified"
 
@@ -870,7 +870,7 @@ msgstr "Transparent background (RGBA)"
 msgid "format attendu : WxH (ex. 200x150), got '{}'"
 msgstr "expected format: WxH (e.g. 200x150), got '{}'"
 
-#: src/frontend.rs:960
+#: src/frontend.rs:970
 msgid "format d'export non pris en charge : {}"
 msgstr "unsupported export format: {}"
 
@@ -889,7 +889,7 @@ msgstr "Shape"
 msgid "Forme des points"
 msgstr "Point shape"
 
-#: src/frontend.rs:698
+#: src/frontend.rs:708
 msgid "Forme des points modifiée"
 msgstr "Point shape modified"
 
@@ -1019,7 +1019,7 @@ msgstr "Image loaded: {}"
 msgid "Image chargée et réduite de {}x{} à {}x{} pour respecter la mémoire."
 msgstr "Image loaded and reduced from {}x{} to {}x{} to respect memory limits."
 
-#: src/frontend.rs:463
+#: src/frontend.rs:473
 msgid "Image copiée dans le presse-papiers."
 msgstr "Image copied to clipboard."
 
@@ -1054,7 +1054,7 @@ msgstr "Image too large ({}x{}), maximum allowed: {}x{}"
 msgid "Image vide"
 msgstr "Empty image"
 
-#: src/frontend.rs:471
+#: src/frontend.rs:481
 msgid "Image vide ({}x{})"
 msgstr "Empty image ({}x{})"
 
@@ -1139,7 +1139,7 @@ msgstr "iterations must be <= 100"
 msgid "Itérations"
 msgstr "Iterations"
 
-#: src/frontend.rs:693
+#: src/frontend.rs:703
 msgid "Itérations : {} → {}"
 msgstr "Iterations: {} → {}"
 
@@ -1324,7 +1324,7 @@ msgstr "Number of sides of the regular polygon."
 msgid "Nombre de points"
 msgstr "Number of points"
 
-#: src/frontend.rs:683
+#: src/frontend.rs:693
 msgid "Nombre de points : {} → {}"
 msgstr "Number of points: {} → {}"
 
@@ -1348,7 +1348,7 @@ msgstr "num_points must be <= 50000 for K-means/Voronoi"
 msgid "num_points doit etre > 0"
 msgstr "num_points must be > 0"
 
-#: src/frontend.rs:455
+#: src/frontend.rs:465
 msgid "Ouvrez d'abord une image."
 msgstr "Open an image first."
 
@@ -1409,7 +1409,7 @@ msgstr "Open…"
 msgid "Palette franche, sans motif"
 msgstr "Solid palette, no pattern"
 
-#: src/frontend.rs:701
+#: src/frontend.rs:711
 msgid "Palette modifiée"
 msgstr "Palette modified"
 
@@ -1430,11 +1430,11 @@ msgstr "palette_size must be <= 256"
 msgid "palette_size doit etre >= 2, got {}"
 msgstr "palette_size must be >= 2, got {}"
 
-#: src/frontend.rs:710
+#: src/frontend.rs:720
 msgid "Paramètres halftone modifiés"
 msgstr "Halftone settings modified"
 
-#: src/frontend.rs:712
+#: src/frontend.rs:722
 msgid "Paramètres modifiés"
 msgstr "Settings modified"
 
@@ -1493,7 +1493,7 @@ msgstr "Full resolution"
 msgid "Pleine résolution : ~{}"
 msgstr "Full resolution: ~{}"
 
-#: src/frontend.rs:431
+#: src/frontend.rs:441
 msgid "pleine résolution…"
 msgstr "full resolution…"
 
@@ -1760,7 +1760,7 @@ msgstr "Riemersma"
 msgid "Rien à annuler"
 msgstr "Nothing to undo"
 
-#: src/frontend.rs:435
+#: src/frontend.rs:445
 msgid "Rien à annuler."
 msgstr "Nothing to undo."
 
@@ -1768,7 +1768,7 @@ msgstr "Nothing to undo."
 msgid "Rien à rétablir"
 msgstr "Nothing to redo"
 
-#: src/frontend.rs:443
+#: src/frontend.rs:453
 msgid "Rien à rétablir."
 msgstr "Nothing to redo."
 
@@ -1796,7 +1796,7 @@ msgstr "Grid rotation for a screening effect (Grid algorithm)."
 msgid "Réglages"
 msgstr "Settings"
 
-#: src/frontend.rs:451
+#: src/frontend.rs:461
 msgid "Réglages déjà par défaut."
 msgstr "Settings already default."
 
@@ -1844,7 +1844,7 @@ msgstr "Distribution by color and position."
 msgid "Résultat"
 msgstr "Result"
 
-#: src/frontend.rs:447
+#: src/frontend.rs:457
 msgid "Rétabli."
 msgstr "Restored."
 
@@ -1877,7 +1877,7 @@ msgstr "Save (RGBA): {}"
 msgid "Sauvegarde : {}"
 msgstr "Save: {}"
 
-#: src/frontend.rs:467
+#: src/frontend.rs:477
 msgid "Sauvegarde annulée."
 msgstr "Save canceled."
 
@@ -2117,16 +2117,16 @@ msgstr "Zoom in (+)"
 msgid "Zoomer / Dézoomer"
 msgstr "Zoom in / out"
 
-#: src/frontend.rs:663
+#: src/frontend.rs:673
 msgid "{:.0} Ko"
 msgstr "{:.0} kB"
 
-#: src/frontend.rs:640
-#: src/frontend.rs:659
+#: src/frontend.rs:650
+#: src/frontend.rs:669
 msgid "{:.1} Go"
 msgstr "{:.1} GB"
 
-#: src/frontend.rs:661
+#: src/frontend.rs:671
 msgid "{:.1} Mo"
 msgstr "{:.1} MB"
 
@@ -2155,12 +2155,12 @@ msgstr "{} file(s) could not be processed"
 msgid "{} fichier(s) à traiter"
 msgstr "{} file(s) to process"
 
-#: src/frontend.rs:1045
-#: src/frontend.rs:646
+#: src/frontend.rs:1055
+#: src/frontend.rs:656
 msgid "{} Mo"
 msgstr "{} MB"
 
-#: src/frontend.rs:665
+#: src/frontend.rs:675
 msgid "{} o"
 msgstr "{} B"
 

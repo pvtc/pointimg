@@ -165,8 +165,10 @@ colonnes, 100 itérations et une
 palette de 2 à 256 couleurs. `num_points`, `iterations`, `variance_sensitivity`
 et `max_boost` concernent K-means/Voronoi/Quadtree ; `cols`, `grid-angle` et
 `grid-gap` concernent uniquement Grid (`grid-gap` fixe la fraction vide d'une
-cellule, de 0 = points qui se touchent à 0,9 ; 0,2 par défaut). La fréquence et
-les rayons halftone ne sont utilisés que par l'algorithme halftone. Dans les
+cellule, de 0 = points qui se touchent à 0,9 ; 0,2 par défaut). Les rayons Grid
+sont plafonnés par cet espacement, mais le boost et les rayons changent
+toujours les points en dessous du plafond. La fréquence et les rayons halftone
+ne sont utilisés que par l'algorithme halftone. Dans les
 interfaces, les réglages sans effet sur l'algorithme choisi restent visibles
 mais sont grisés.
 

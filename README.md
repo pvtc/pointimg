@@ -159,7 +159,9 @@ The pipeline also rejects invalid or non-finite values before processing: up to
 and a palette of 2 to 256 colors. `num_points`, `iterations`, `variance_sensitivity`, and `max_boost` are
 used by K-means/Voronoi/Quadtree; `cols`, `grid-angle` and `grid-gap` are
 Grid-only (`grid-gap` sets the empty fraction of a cell, from 0 = touching dots
-to 0.9; default 0.2). The halftone frequency and halftone radii apply only to
+to 0.9; default 0.2). Grid dot radii are capped by that spacing, but the boost
+and radius settings still change dots below the cap. The halftone frequency
+and halftone radii apply only to
 the halftone algorithm. In the GUIs, settings that cannot affect the selected
 algorithm stay visible but are greyed out.
 

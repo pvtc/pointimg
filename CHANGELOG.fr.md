@@ -125,6 +125,16 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Corrigé
 
+- **« density map invalide » dans les interfaces** : GTK étiquetait avec
+  l'échelle de l'aperçu une carte de densité calculée sur l'image pleine
+  résolution d'un passage final ; le calcul suivant pouvait donc réutiliser
+  une carte de la mauvaise taille. L'échelle est désormais calculée par un
+  helper partagé dans les deux interfaces, et les workers vérifient en plus
+  la taille de la carte avant d'emprunter le chemin en cache.
+- **Plafond de rayon Grid trop brutal** : le plafond dur aplatissait tous les
+  points et rendait `max_boost` et les rayons sans effet sur Grid (à boost 8,
+  tous les points avaient le même rayon). Un plafond progressif et monotone
+  borne toujours l'espacement, mais laisse la luminance et le boost visibles.
 - **Taille des points Quadtree et K-means** : aucun des deux ne plafonnait son
   rayon, si bien qu'un point pouvait couvrir plusieurs voisins (jusqu'à ~7×
   l'espacement entre voisins pour le quadtree). Un plafond progressif ne

@@ -117,6 +117,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **"density map invalide" in the GUIs**: GTK labelled a density map computed
+  on a full-resolution final pass with the preview scale, so the next compute
+  could reuse a map of the wrong size. The scale is now computed by a single
+  shared helper in both interfaces, and the workers additionally check the map
+  length before using the cached path.
+- **Grid radius cap flattened every dot**: the hard cap made `max_boost` and
+  the radius settings invisible on Grid (at boost 8 all dots had the same
+  radius). A monotone soft cap now keeps the spacing bounded while leaving
+  the luminance and boost visible in the dot sizes.
 - **Quadtree and K-means dot sizes**: neither algorithm capped its radius, so a
   dot could cover several neighbours (up to ~7× the nearest-neighbour spacing
   in Quadtree). A smooth cap now compresses only the oversized dots and leaves
