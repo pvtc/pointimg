@@ -519,20 +519,22 @@ impl std::fmt::Display for FolderError {
 /// Side of one cell of the transparency checker, in pixels.
 pub const CHECKER_SIZE: u32 = 8;
 /// Light gray of a cell.
-pub const CHECKER_LIGHT: f32 = 200.0;
+pub const CHECKER_LIGHT: f32 = 240.0;
 /// Dark gray of a cell.
-pub const CHECKER_DARK: f32 = 240.0;
+pub const CHECKER_DARK: f32 = 200.0;
 
 /// Checker gray under the pixel `(x, y)`.
 ///
 /// The two interfaces and the comparison panel share the same definition:
-/// they must display the same checker for the same image.
+/// they must display the same checker for the same image. The two shades are
+/// named according to their brightness, not to their position: the first cell
+/// stays dark (200) and the second light (240), as before the rename.
 #[inline]
 pub fn checker_shade(x: u32, y: u32) -> f32 {
     if (x / CHECKER_SIZE + y / CHECKER_SIZE).is_multiple_of(2) {
-        CHECKER_LIGHT
-    } else {
         CHECKER_DARK
+    } else {
+        CHECKER_LIGHT
     }
 }
 
@@ -564,7 +566,14 @@ pub fn format_duration(ms: u64) -> String {
         format!("{:.1}s", ms as f64 / 1000.0)
     } else {
         let secs = ms / 1000;
-        format!("{}m {}s", secs / 60, secs % 60)
+        let hours = secs / 3600;
+        let minutes = (secs % 3600) / 60;
+        let seconds = secs % 60;
+        if hours > 0 {
+            format!("{hours}h {minutes}m {seconds}s")
+        } else {
+            format!("{minutes}m {seconds}s")
+        }
     }
 }
 
@@ -670,7 +679,9 @@ pub fn ensure_image_extension(path: PathBuf, default_ext: &str) -> PathBuf {
         // paths, and `save_rgba_image` cannot encode SVG. A typed `.svg` name
         // therefore falls back to the default raster extension instead of
         // reaching the encoder and failing there.
-        &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"],
+        &[
+            "png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif",
+        ],
     )
 }
 
@@ -691,7 +702,7 @@ pub fn extension_preserves_alpha(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .as_deref(),
-        Some("png" | "webp" | "tif" | "tiff")
+        Some("png" | "webp" | "tif" | "tiff" | "avif")
     )
 }
 
@@ -773,6 +784,15 @@ fn atomic_write<E, F>(
 where
     F: FnOnce(&Path) -> Result<(), E>,
 {
+    // All the save entry points (CLI and both GUIs) go through here: creating
+    // the parent here means `-o "out/{stem}.png"` works even when `out/`
+    // does not exist yet, and the temporary file has a folder to live in.
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(on_rename_error(error));
+    }
     let tmp = temporary_path(path);
     if let Err(error) = write(&tmp) {
         let _ = std::fs::remove_file(&tmp);
@@ -831,7 +851,7 @@ pub fn save_rgba_image(
 ///
 /// Formats without alpha (JPEG, BMP): compositing on `bg` when the render is
 /// transparent, simple conversion to RGB otherwise. Formats with alpha (PNG,
-/// WebP, TIFF): image kept as is.
+/// WebP, TIFF, AVIF): image kept as is.
 pub fn encode_rgba_image(
     path: &Path,
     img: &RgbaImage,
@@ -877,6 +897,7 @@ fn image_format(extension: &str) -> image::ImageResult<image::ImageFormat> {
         "webp" => Ok(image::ImageFormat::WebP),
         "bmp" => Ok(image::ImageFormat::Bmp),
         "tif" | "tiff" => Ok(image::ImageFormat::Tiff),
+        "avif" => Ok(image::ImageFormat::Avif),
         _ => Err(image::ImageError::IoError(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             gettext("format d'export non pris en charge : {}").replace("{}", extension),
@@ -890,7 +911,7 @@ fn format_preserves_alpha(extension: &str) -> bool {
     // onto the background (losing transparency).
     matches!(
         extension.to_ascii_lowercase().as_str(),
-        "png" | "webp" | "tif" | "tiff"
+        "png" | "webp" | "tif" | "tiff" | "avif"
     )
 }
 
@@ -973,6 +994,8 @@ mod tests {
         assert_eq!(format_duration(500), "500ms");
         assert_eq!(format_duration(1500), "1.5s");
         assert_eq!(format_duration(125_000), "2m 5s");
+        assert_eq!(format_duration(3_600_000), "1h 0m 0s");
+        assert_eq!(format_duration(3_661_000), "1h 1m 1s");
     }
 
     #[test]
@@ -1073,6 +1096,11 @@ mod tests {
             ensure_image_extension(PathBuf::from("out.jpg"), "png"),
             PathBuf::from("out.jpg")
         );
+        // `gif` is in `IMAGE_EXTENSIONS`: normalization must not add `.png`.
+        assert_eq!(
+            ensure_image_extension(PathBuf::from("out.gif"), "png"),
+            PathBuf::from("out.gif")
+        );
         assert_eq!(
             ensure_image_extension(PathBuf::from("out"), "png"),
             PathBuf::from("out.png")
@@ -1169,8 +1197,10 @@ mod tests {
     fn le_damier_alterne_et_suit_lalpha() {
         // Along the same row, the background color changes from one cell to
         // the next.
-        assert_eq!(checker_shade(0, 0), CHECKER_LIGHT);
-        assert_eq!(checker_shade(CHECKER_SIZE, 0), CHECKER_DARK);
+        // The first cell is dark, the second light (the constants are named
+        // after their brightness, not after their position).
+        assert_eq!(checker_shade(0, 0), CHECKER_DARK);
+        assert_eq!(checker_shade(CHECKER_SIZE, 0), CHECKER_LIGHT);
         assert_eq!(checker_shade(0, 0), checker_shade(2 * CHECKER_SIZE, 0));
         // And along a column too: the formula combines both axes.
         assert_eq!(
@@ -1192,12 +1222,16 @@ mod tests {
         assert_eq!(composite_on_checker([9, 9, 9, 0], 0, 0).len(), 3);
         assert_eq!(
             composite_on_checker([9, 9, 9, 0], CHECKER_SIZE, 0),
-            [CHECKER_DARK as u8, CHECKER_DARK as u8, CHECKER_DARK as u8]
+            [
+                CHECKER_LIGHT as u8,
+                CHECKER_LIGHT as u8,
+                CHECKER_LIGHT as u8
+            ]
         );
         // Semi-transparent: between the two, whatever the channel.
         let demi = composite_on_checker([0, 0, 0, 128], 0, 0);
         assert!(
-            demi[0] > 0 && demi[0] < CHECKER_LIGHT as u8,
+            demi[0] > 0 && demi[0] < CHECKER_DARK as u8,
             "un pixel à moitié opaque doit tomber entre le noir et le gris clair, pas à {}",
             demi[0]
         );
@@ -1309,6 +1343,24 @@ mod tests {
             1,
             "un temporaire d'un échec doit être supprimé"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An export path may point into a folder that does not exist yet: the
+    /// shared atomic helper creates the parents for the CLI and both GUIs.
+    #[test]
+    fn ecriture_atomique_cree_les_dossiers_parents() {
+        let dir = std::env::temp_dir().join(format!(
+            "pointimg-parents-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cible = dir.join("a/b/c.txt");
+        atomic_text_write(&cible, "contenu").expect("écriture dans un dossier inexistant");
+        assert_eq!(std::fs::read_to_string(&cible).unwrap(), "contenu");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

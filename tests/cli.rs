@@ -27,7 +27,10 @@ fn help_lists_the_core_options() {
         .success()
         .stdout(predicate::str::contains("--algorithm"))
         .stdout(predicate::str::contains("--num-points"))
-        .stdout(predicate::str::contains("--preset"));
+        .stdout(predicate::str::contains("--preset"))
+        // The output pattern is described in words: a literal `{n}` used to
+        // be swallowed by clap and left a stray backtick alone on a line.
+        .stdout(predicate::str::contains("index"));
 }
 
 #[test]
@@ -196,4 +199,319 @@ fn missing_input_and_invalid_preview_fail_cleanly() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("--preview"));
+}
+
+#[test]
+fn the_real_cause_is_reported_for_single_and_batch_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    write_image(&input, [20, 40, 60]);
+
+    // Mono-file: `error.to_string()` used to keep only the outer context.
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.png").to_str().unwrap(),
+            "--min-radius",
+            "0",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("min_radius"));
+
+    // Batch: the final error used to be only a count of failed files.
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    write_image(&inputs.join("a.png"), [10, 20, 30]);
+    write_image(&inputs.join("b.png"), [30, 20, 10]);
+    command()
+        .args([
+            "--input",
+            inputs.to_str().unwrap(),
+            "--output",
+            dir.path().join("{stem}.png").to_str().unwrap(),
+            "--min-radius",
+            "0",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "fichier(s) n'ont pas pu être traité(s)",
+        ))
+        .stderr(predicate::str::contains("min_radius"));
+}
+
+#[test]
+fn a_dot_in_an_output_directory_is_not_an_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("photo.jpg");
+    write_image(&input, [70, 80, 90]);
+
+    // `--svg` used to write `out.svg` at the root instead of `out.dir/x.svg`.
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.dir/x").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+            "--svg",
+        ])
+        .assert()
+        .success();
+    assert!(dir.path().join("out.dir/x.svg").is_file());
+    assert!(!dir.path().join("out.svg").exists());
+
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    write_image(&inputs.join("a.png"), [1, 2, 3]);
+    write_image(&inputs.join("b.png"), [3, 2, 1]);
+
+    // Two files, no per-file token: the index goes before the extension of
+    // the *file name*, and the missing output folder is created.
+    command()
+        .args([
+            "--input",
+            inputs.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.dir/all.png").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+        ])
+        .assert()
+        .success();
+    assert!(dir.path().join("out.dir/all_0.png").is_file());
+    assert!(dir.path().join("out.dir/all_1.png").is_file());
+
+    // Same thing with `--svg`.
+    command()
+        .args([
+            "--input",
+            inputs.to_str().unwrap(),
+            "--output",
+            dir.path().join("svg.dir/all.png").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+            "--svg",
+        ])
+        .assert()
+        .success();
+    assert!(dir.path().join("svg.dir/all_0.svg").is_file());
+    assert!(dir.path().join("svg.dir/all_1.svg").is_file());
+}
+
+#[test]
+fn preset_version_is_checked_in_flat_and_nested_documents() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // A flat preset with an unknown version used to be accepted: the version
+    // was only checked in the nested `[params]` format.
+    let flat = dir.path().join("flat.toml");
+    std::fs::write(
+        &flat,
+        "preset_version = 999\nalgorithm = \"grid\"\ncols = 4\n",
+    )
+    .unwrap();
+    command()
+        .arg("--preset")
+        .arg(flat.to_str().unwrap())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("999"))
+        .stderr(predicate::str::contains("version de preset"));
+
+    // A malformed nested document used to fall back to a flat parse, whose
+    // "missing field `algorithm`" blamed the wrong place.
+    let nested = dir.path().join("nested.toml");
+    std::fs::write(&nested, "[params]\ncols = 4\n").unwrap();
+    command()
+        .arg("--preset")
+        .arg(nested.to_str().unwrap())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("[params]"));
+}
+
+#[test]
+fn colliding_batch_outputs_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    write_image(&inputs.join("x.jpg"), [200, 10, 10]);
+    write_image(&inputs.join("x.png"), [10, 200, 10]);
+
+    command()
+        .args([
+            "--input",
+            inputs.to_str().unwrap(),
+            "--output",
+            dir.path().join("{stem}.png").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("x.jpg"))
+        .stderr(predicate::str::contains("x.png"))
+        .stderr(predicate::str::contains("collision"));
+}
+
+#[test]
+fn jobs_are_bounded_and_the_cpu_count_is_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    write_image(&input, [10, 20, 30]);
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.png").to_str().unwrap(),
+            "--jobs",
+            "999999",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--jobs"));
+
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    write_image(&inputs.join("a.png"), [1, 2, 3]);
+    write_image(&inputs.join("b.png"), [3, 2, 1]);
+    command()
+        .args([
+            "--input",
+            inputs.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.png").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+            "--jobs",
+            "2",
+            "-v",
+        ])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("CPU(s)"));
+}
+
+#[test]
+fn globs_only_accept_supported_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    write_image(&inputs.join("a.png"), [10, 20, 30]);
+    write_image(&inputs.join("b.jpg"), [30, 20, 10]);
+    let notes = inputs.join("notes.txt");
+    std::fs::write(&notes, "pas une image").unwrap();
+
+    command()
+        .args([
+            "--input",
+            &format!("{}/*", inputs.display()),
+            "--output",
+            dir.path().join("{stem}.png").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+        ])
+        .assert()
+        .success();
+
+    assert!(dir.path().join("a.png").is_file());
+    assert!(dir.path().join("b.png").is_file());
+    assert_eq!(std::fs::read_to_string(notes).unwrap(), "pas une image");
+}
+
+#[test]
+fn svg_refuses_an_explicit_output_profile_before_reading_an_icc_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    write_image(&input, [10, 20, 30]);
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.svg").to_str().unwrap(),
+            "--svg",
+            "--output-profile",
+            "display-p3",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--output-profile"))
+        .stderr(predicate::str::contains("ICC").not());
+
+    // `srgb` is the default and must stay accepted in SVG.
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.svg").to_str().unwrap(),
+            "--svg",
+            "--output-profile",
+            "srgb",
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+        ])
+        .assert()
+        .success();
+    assert!(dir.path().join("out.svg").is_file());
+}
+
+#[test]
+fn shape_options_reject_the_wrong_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    write_image(&input, [10, 20, 30]);
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.png").to_str().unwrap(),
+            "--shape",
+            "circle",
+            "--polygon-sides",
+            "5",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--polygon-sides"));
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            dir.path().join("out.png").to_str().unwrap(),
+            "--shape",
+            "polygon",
+            "--polygon-sides",
+            "2",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("polygon_sides"));
 }

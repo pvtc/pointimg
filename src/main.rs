@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
-use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageReader, RgbaImage};
+use image::{ExtendedColorType, GenericImageView, ImageEncoder, RgbaImage};
 use log::LevelFilter;
 use pointimg::filter::{
     self, Algorithm, Dithering, DotShape, FilterParams, HalftoneMode, Screening,
@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ShapeArg {
     Circle,
     Square,
@@ -24,8 +24,9 @@ struct Args {
     #[arg(short, long)]
     input: Option<String>,
 
-    /// Output file. Pattern supported in batch: `{n}` (index),
-    /// `{stem}` (source name without ext.), `{name}` (full source name).
+    /// Output file. In batch mode the pattern may include the file index
+    /// (n), the source name without extension (stem), or the full source
+    /// name (name).
     #[arg(short, long, default_value = "output.png")]
     output: String,
 
@@ -56,17 +57,17 @@ struct Args {
     #[arg(long, value_enum, default_value_t = ShapeArg::Circle)]
     shape: ShapeArg,
 
-    /// Width/height ratio for the ellipse (e.g. 1.5)
-    #[arg(long, default_value_t = 1.5, requires_if("ellipse", "shape"))]
-    ellipse_aspect: f32,
+    /// Width/height ratio for the ellipse (e.g. 1.5, default: 1.5)
+    #[arg(long)]
+    ellipse_aspect: Option<f32>,
 
-    /// Rotation angle in degrees for the ellipse
-    #[arg(long, default_value_t = 0.0, requires_if("ellipse", "shape"))]
-    ellipse_angle: f32,
+    /// Rotation angle in degrees for the ellipse (default: 0)
+    #[arg(long)]
+    ellipse_angle: Option<f32>,
 
-    /// Number of sides for the regular polygon (3-12)
-    #[arg(long, default_value_t = 6, requires_if("polygon", "shape"))]
-    polygon_sides: u8,
+    /// Number of sides for the regular polygon, 3-12 (default: 6)
+    #[arg(long)]
+    polygon_sides: Option<u8>,
 
     /// Number of iterations (kmeans / voronoi)
     #[arg(long, default_value_t = 10)]
@@ -167,12 +168,23 @@ struct Args {
     jobs: usize,
 }
 
-/// Logs a batch failure the same way for the parallel and sequential paths.
-fn log_batch_failure(path: &std::path::Path, error: &anyhow::Error) {
-    let mut message = frontend::gettext("échec '{}': {}").to_string();
-    message = message.replacen("{}", &path.display().to_string(), 1);
-    message = message.replacen("{}", &error.to_string(), 1);
+/// Formats a batch failure the same way for the parallel and sequential paths.
+///
+/// `{error:#}` walks the whole anyhow chain: with `error.to_string()` only the
+/// outer context ("Erreur lors du calcul du filtre") was kept, and the real
+/// cause (e.g. `min_radius_ratio doit etre > 0`) was lost.
+fn batch_failure_message(path: &std::path::Path, error: &anyhow::Error) -> String {
+    frontend::gettext("échec '{}': {}")
+        .replacen("{}", &path.display().to_string(), 1)
+        .replacen("{}", &format!("{error:#}"), 1)
+}
+
+/// Logs a batch failure (the cause included) and returns the formatted
+/// message, so that `main()` can recapitulate the first causes at the end.
+fn log_batch_failure(path: &std::path::Path, error: &anyhow::Error) -> String {
+    let message = batch_failure_message(path, error);
     log::error!("{message}");
+    message
 }
 
 /// Parses `--halftone`: `off`, `cmyk`, or `dominant-N` (e.g. `dominant-6`).
@@ -190,7 +202,7 @@ fn parse_halftone(s: &str) -> Result<HalftoneMode> {
         let n: usize = rest.parse().map_err(|_| {
             anyhow::anyhow!(
                 "{}",
-                frontend::gettext("`dominant-N` : N doit être un entier ≥ 2, got '{}'")
+                frontend::gettext("`dominant-N` : N doit être un entier entre 2 et 32, got '{}'")
                     .replace("{}", rest)
             )
         })?;
@@ -198,6 +210,16 @@ fn parse_halftone(s: &str) -> Result<HalftoneMode> {
             anyhow::bail!(
                 "{}",
                 frontend::gettext("`dominant-N` : N doit être ≥ 2, got {n}")
+                    .replace("{n}", &n.to_string())
+            );
+        }
+        // Bounded here as well as in `validate_params`: an absurd number of
+        // channels would otherwise start a costly k-means run before the
+        // pipeline had a chance to reject it.
+        if n > 32 {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("`dominant-N` : N doit être ≤ 32, got {n}")
                     .replace("{n}", &n.to_string())
             );
         }
@@ -291,15 +313,55 @@ impl Args {
         } else {
             halftone
         };
+        // These options are `Option` and no longer carry a `requires_if`: on
+        // a numeric argument clap's condition could never match "ellipse"/
+        // "polygon", so the constraint was inert. Their applicability to the
+        // chosen shape is checked here, then the defaults are applied.
+        if self.ellipse_aspect.is_some() && self.shape != ShapeArg::Ellipse {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("--ellipse-aspect ne s'applique qu'à --shape ellipse")
+            );
+        }
+        if self.ellipse_angle.is_some() && self.shape != ShapeArg::Ellipse {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("--ellipse-angle ne s'applique qu'à --shape ellipse")
+            );
+        }
+        if self.polygon_sides.is_some() && self.shape != ShapeArg::Polygon {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("--polygon-sides ne s'applique qu'à --shape polygon")
+            );
+        }
+        if let Some(aspect) = self.ellipse_aspect
+            && !(aspect > 0.0 && aspect <= 10.0)
+        {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("ellipse_aspect doit etre dans (0, 10], got {}")
+                    .replace("{}", &aspect.to_string())
+            );
+        }
+        if let Some(sides) = self.polygon_sides
+            && !(3..=12).contains(&sides)
+        {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("polygon_sides doit etre entre 3 et 12, got {}")
+                    .replace("{}", &sides.to_string())
+            );
+        }
         let dot_shape = match self.shape {
             ShapeArg::Circle => DotShape::Circle,
             ShapeArg::Square => DotShape::Square,
             ShapeArg::Ellipse => DotShape::Ellipse {
-                aspect: self.ellipse_aspect,
-                angle_deg: self.ellipse_angle,
+                aspect: self.ellipse_aspect.unwrap_or(1.5),
+                angle_deg: self.ellipse_angle.unwrap_or(0.0),
             },
             ShapeArg::Polygon => DotShape::RegularPolygon {
-                sides: self.polygon_sides.clamp(3, 12),
+                sides: self.polygon_sides.unwrap_or(6),
             },
         };
         Ok(FilterParams {
@@ -328,9 +390,90 @@ impl Args {
     }
 }
 
+/// Reads a preset. `FilterParams::from_toml_str` now checks the version for
+/// both layouts and reports nested errors at the right place, so the CLI and
+/// both GUIs share exactly the same validation.
+fn load_cli_preset(path: &std::path::Path) -> Result<FilterParams> {
+    let txt = std::fs::read_to_string(path).with_context(|| {
+        frontend::gettext("Impossible de lire le preset '{}'")
+            .replace("{}", &path.display().to_string())
+    })?;
+    FilterParams::from_toml_str(&txt).with_context(|| {
+        frontend::gettext("Preset invalide : '{}'").replace("{}", &path.display().to_string())
+    })
+}
+
+/// Refuses an explicit output profile for an SVG export before any ICC file is
+/// read (`display-p3` used to fail with "Impossible de lire le profil ICC", and
+/// `srgb` was silently ignored).
+fn check_svg_output_profile(args: &Args) -> Result<()> {
+    if args.svg
+        && !matches!(
+            args.output_profile.to_ascii_lowercase().as_str(),
+            "srgb" | "auto"
+        )
+    {
+        anyhow::bail!(frontend::gettext(
+            "--output-profile ne s'applique pas à l'export SVG"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates `--jobs` before a thread pool is built (`999999` used to hang).
+/// 64 workers is already far beyond what a useful rayon pool needs; a larger
+/// value would mostly burn memory on thread stacks.
+fn validate_jobs(jobs: usize) -> Result<()> {
+    if jobs > 64 {
+        anyhow::bail!(
+            "{}",
+            frontend::gettext("--jobs doit etre 0 (auto) ou entre 1 et 64, got {}")
+                .replace("{}", &jobs.to_string())
+        );
+    }
+    Ok(())
+}
+
+/// Computes all the output paths of a batch before any file is rendered.
+fn batch_output_paths(args: &Args, inputs: &[PathBuf], default_output: bool) -> Vec<PathBuf> {
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(i, input)| {
+            resolve_output_path(
+                &args.output,
+                input,
+                i,
+                inputs.len(),
+                default_output,
+                args.svg,
+            )
+        })
+        .collect()
+}
+
+/// Refuses two batch entries writing to the same output (e.g. `x.jpg` and
+/// `x.png` with `-o {stem}.png` used to overwrite the first render silently).
+fn check_output_collisions(inputs: &[PathBuf], outputs: &[PathBuf]) -> Result<()> {
+    let mut seen = std::collections::HashMap::new();
+    for (i, output) in outputs.iter().enumerate() {
+        if let Some(previous) = seen.insert(output, i) {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("sorties en collision vers '{}' : '{}' et '{}'")
+                    .replacen("{}", &output.display().to_string(), 1)
+                    .replacen("{}", &inputs[previous].display().to_string(), 1)
+                    .replacen("{}", &inputs[i].display().to_string(), 1)
+            );
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     frontend::init_i18n();
     let args = Args::parse();
+    validate_jobs(args.jobs)?;
 
     // Log configuration according to --verbose / --quiet. RUST_LOG can still
     // override these levels (parse_default_env).
@@ -361,15 +504,7 @@ fn main() -> Result<()> {
     // TOML preset: loaded from a file, overrides the flags.
     // Saved to a file (early exit after writing).
     if let Some(ref preset_path) = args.preset {
-        let txt = std::fs::read_to_string(preset_path).with_context(|| {
-            frontend::gettext("Impossible de lire le preset '{}'")
-                .replace("{}", &preset_path.display().to_string())
-        })?;
-        let loaded = FilterParams::from_toml_str(&txt).with_context(|| {
-            frontend::gettext("Preset invalide : '{}'")
-                .replace("{}", &preset_path.display().to_string())
-        })?;
-        params = loaded;
+        params = load_cli_preset(preset_path)?;
         log::info!(
             "{}",
             frontend::gettext("Preset chargé : {}")
@@ -377,13 +512,14 @@ fn main() -> Result<()> {
         );
     }
     if let Some(ref save_path) = args.save_preset {
-        let txt = params
-            .to_toml_string()
-            .with_context(|| frontend::gettext("Impossible de sérialiser les paramètres"))?;
-        std::fs::write(save_path, &txt).with_context(|| {
-            frontend::gettext("Impossible d'écrire '{}'")
-                .replace("{}", &save_path.display().to_string())
-        })?;
+        // The shared helper serializes and writes atomically (a plain
+        // `std::fs::write` could leave a truncated preset on failure).
+        frontend::save_preset(save_path, &params)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| {
+                frontend::gettext("Impossible d'écrire '{}'")
+                    .replace("{}", &save_path.display().to_string())
+            })?;
         println!(
             "{}",
             frontend::gettext("Preset sauvegardé : {}")
@@ -394,6 +530,15 @@ fn main() -> Result<()> {
         if args.input.is_none() {
             return Ok(());
         }
+    }
+
+    // SVG is a raster-free export: dithering is not reproduced there. Warn
+    // once per run, not once per file of a batch.
+    if args.svg && params.dithering != Dithering::Off {
+        log::warn!(
+            "{}",
+            frontend::gettext("Le dithering n'est pas reproduit dans l'export SVG.")
+        );
     }
 
     // Expansion of the inputs: single file, glob (`*`, `?`, `[`), or folder.
@@ -431,8 +576,15 @@ fn main() -> Result<()> {
         });
     }
 
+    check_svg_output_profile(&args)?;
+
     let total = inputs.len();
     let default_output = args.output == "output.png";
+    // Computed once: this also lets us detect two entries targeting the same
+    // file before any render has been written.
+    let outputs = batch_output_paths(&args, &inputs, default_output);
+    check_output_collisions(&inputs, &outputs)?;
+
     let parallel = args.jobs != 1 && total > 1;
     if parallel {
         let workers = if args.jobs == 0 {
@@ -440,9 +592,14 @@ fn main() -> Result<()> {
         } else {
             args.jobs
         };
+        let message = frontend::gettext("batch parallèle : {} worker(s) sur {} CPU(s)");
         log::info!(
             "{}",
-            frontend::gettext("batch parallèle : {} worker(s)").replace("{}", &workers.to_string())
+            message.replacen("{}", &workers.to_string(), 1).replacen(
+                "{}",
+                &num_cpus_hint().to_string(),
+                1
+            )
         );
     }
     let failures = if parallel {
@@ -460,36 +617,24 @@ fn main() -> Result<()> {
             inputs
                 .par_iter()
                 .enumerate()
-                .map(|(i, input_path)| {
-                    let out = resolve_output_path(
-                        &args.output,
-                        input_path,
-                        i,
-                        total,
-                        default_output,
-                        args.svg,
-                    );
-                    match process_one(input_path, &out, &params, &args, preview_size, false) {
-                        Ok(()) => 0usize,
-                        Err(e) => {
-                            log_batch_failure(input_path, &e);
-                            1
-                        }
+                .filter_map(|(i, input_path)| {
+                    match process_one(input_path, &outputs[i], &params, &args, preview_size, false)
+                    {
+                        Ok(()) => None,
+                        Err(e) => Some(log_batch_failure(input_path, &e)),
                     }
                 })
-                .sum::<usize>()
+                .collect::<Vec<String>>()
         })
     } else {
-        let mut failures = 0usize;
+        let mut failures = Vec::new();
         for (i, input_path) in inputs.iter().enumerate() {
-            let out =
-                resolve_output_path(&args.output, input_path, i, total, default_output, args.svg);
             if total > 1 {
                 println!("[{}/{}] {}", i + 1, total, input_path.display());
             }
-            if let Err(e) = process_one(input_path, &out, &params, &args, preview_size, true) {
-                log_batch_failure(input_path, &e);
-                failures += 1;
+            if let Err(e) = process_one(input_path, &outputs[i], &params, &args, preview_size, true)
+            {
+                failures.push(log_batch_failure(input_path, &e));
                 // Continue the batch: the whole queue is not stopped for one
                 // defective file.
             }
@@ -497,11 +642,22 @@ fn main() -> Result<()> {
         failures
     };
 
-    if failures > 0 {
+    if !failures.is_empty() {
+        let summary = frontend::gettext("{} fichier(s) n'ont pas pu être traité(s)")
+            .replace("{}", &failures.len().to_string());
+        // A bare count would hide the reason: recapitulate the first causes,
+        // the full chain being available in the error logs above.
+        let causes = failures
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n  ");
         anyhow::bail!(
-            "{}",
-            frontend::gettext("{} fichier(s) n'ont pas pu être traité(s)")
-                .replace("{}", &failures.to_string())
+            "{}\n{} :\n  {}",
+            summary,
+            frontend::gettext("Causes"),
+            causes
         );
     }
     Ok(())
@@ -581,7 +737,9 @@ fn expand_inputs(input: &str) -> Result<Vec<PathBuf>> {
             .with_context(|| frontend::gettext("glob invalide '{}'").replace("{}", input))?
         {
             let path = entry?;
-            if path.is_file() {
+            // Same filter as the folder branch: a glob must not drag a
+            // `.txt` (or any other unsupported file) into the batch.
+            if frontend::is_supported_image(&path) && path.is_file() {
                 out.push(path);
             }
         }
@@ -638,39 +796,45 @@ fn resolve_output_path(
     let width = total.to_string().len();
     let n_padded = format!("{:0>width$}", index, width = width);
 
-    let resolved = if total == 1 && default_output {
+    if total == 1 && default_output {
         if svg {
-            "output.svg".to_string()
+            PathBuf::from("output.svg")
         } else {
-            "output.png".to_string()
+            PathBuf::from("output.png")
         }
     } else {
         let has_per_file_token = output_pattern.contains("{n}")
             || output_pattern.contains("{stem}")
             || output_pattern.contains("{name}");
-        let mut s = output_pattern
-            .replace("{n}", &n_padded)
-            .replace("{stem}", &stem)
-            .replace("{name}", &name);
+        // Tokens can also appear in directory names: substitute in the whole
+        // pattern, then only touch the *file name* for the index/extension.
+        let mut path = PathBuf::from(
+            output_pattern
+                .replace("{n}", &n_padded)
+                .replace("{stem}", &stem)
+                .replace("{name}", &name),
+        );
         // If the user put no per-file token but we have several files, an _{n}
-        // is added before the extension to avoid overwriting.
+        // is added before the extension of the file name to avoid overwrites.
+        // A dot in a parent folder (`out.dir/x`) is not an extension.
         if total > 1 && !has_per_file_token {
-            if let Some(dot) = s.rfind('.') {
-                s.insert_str(dot, &format!("_{}", n_padded));
-            } else {
-                s.push_str(&format!("_{}", n_padded));
-            }
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("output");
+            let indexed = match file_name.rsplit_once('.') {
+                Some((stem, extension)) => format!("{stem}_{n_padded}.{extension}"),
+                None => format!("{file_name}_{n_padded}"),
+            };
+            path.set_file_name(indexed);
         }
         if svg {
-            // Force the extension to `.svg` (replaces the last one).
-            if let Some(dot) = s.rfind('.') {
-                s.truncate(dot);
-            }
-            s.push_str(".svg");
+            // Force the extension on the file name only (`out.dir/x` →
+            // `out.dir/x.svg`, not `out.svg` at the root).
+            path.set_extension("svg");
         }
-        s
-    };
-    PathBuf::from(resolved)
+        path
+    }
 }
 
 /// Processes a single input file: opens, pipeline (RGB/RGBA/SVG), saves.
@@ -684,21 +848,15 @@ fn process_one(
     preview_size: Option<(u32, u32)>,
     iter_progress: bool,
 ) -> Result<()> {
-    let dimensions = ImageReader::open(input)
-        .with_context(|| {
-            frontend::gettext("Impossible de lire les dimensions de '{}'")
-                .replace("{}", &input.display().to_string())
-        })?
-        .into_dimensions()
-        .with_context(|| {
-            frontend::gettext("Dimensions invalides pour '{}'")
-                .replace("{}", &input.display().to_string())
-        })?;
+    // Decode once: `decode_to_srgb` applies the limits and resizes oversized
+    // inputs before any f32 work, so a separate `into_dimensions()` pass only
+    // reopened the file (TOCTOU) without protecting anything.
+    let (src_orig, profile_converted, was_resized) =
+        pointimg::color::decode_to_srgb(input, &args.input_profile)?;
+    let dimensions = src_orig.dimensions();
     if dimensions.0 == 0 || dimensions.1 == 0 {
         anyhow::bail!("{}", frontend::msg::empty_image(dimensions.0, dimensions.1));
     }
-    let (src_orig, profile_converted, was_resized) =
-        pointimg::color::decode_to_srgb(input, &args.input_profile)?;
     if profile_converted {
         log::info!(
             "{}",
@@ -722,18 +880,10 @@ fn process_one(
     };
 
     let rgb = filter::flatten_to_rgb(&src, params.bg_color);
+    // Check the specification itself before reading an ICC file: `display-p3`
+    // is an *input* keyword, and `srgb` must be ignored (not rejected) in SVG.
+    check_svg_output_profile(args)?;
     let output_profile = pointimg::color::output_profile_from_spec(&args.output_profile)?;
-    if args.svg && output_profile.is_some() {
-        anyhow::bail!(frontend::gettext(
-            "--output-profile ne s'applique pas à l'export SVG"
-        ));
-    }
-    if args.svg && params.dithering != Dithering::Off {
-        log::warn!(
-            "{}",
-            frontend::gettext("Le dithering n'est pas reproduit dans l'export SVG.")
-        );
-    }
     log::info!(
         "{}",
         frontend::gettext("mémoire de travail estimée : {} Mo").replace(
@@ -747,7 +897,7 @@ fn process_one(
     let show_progress = iter_progress
         && matches!(params.algorithm, Algorithm::Voronoi | Algorithm::Kmeans)
         && params.iterations > 1;
-    let report_iteration = |iter: usize, total: usize| {
+    let mut report_iteration = |iter: usize, total: usize| {
         if show_progress {
             eprint!("\r  Iteration {iter}/{total}");
         }
@@ -757,7 +907,7 @@ fn process_one(
         // `apply_with_iteration_counts`: the image is never looked at here, and
         // rendering it at every iteration was the dominant cost of the run.
         let (_, dots) =
-            filter::apply_with_iteration_counts(&rgb, params, &never_cancel, report_iteration)
+            filter::apply_with_iteration_counts(&rgb, params, &never_cancel, &mut report_iteration)
                 .with_context(|| frontend::gettext("Erreur lors du calcul du filtre"))?;
         if show_progress {
             eprintln!();
@@ -774,8 +924,15 @@ fn process_one(
             frontend::gettext("SVG sauvegarde : {}").replace("{}", &output.display().to_string())
         );
     } else if params.transparent {
-        let (dst, _dots) = filter::apply_rgba(&rgb, params)
-            .with_context(|| frontend::gettext("Erreur lors du calcul du filtre (RGBA)"))?;
+        // The RGBA counterpart of `apply_with_iteration_counts`: progress is
+        // announced while the dots are computed, the image is rendered once,
+        // and gamma/palette/dithering behave exactly as in `apply_rgba`.
+        let (dst, _dots) =
+            filter::apply_rgba_with_iterations(&rgb, params, &never_cancel, &mut report_iteration)
+                .with_context(|| frontend::gettext("Erreur lors du calcul du filtre (RGBA)"))?;
+        if show_progress {
+            eprintln!();
+        }
         if let Some((profile, bytes)) = output_profile.as_ref() {
             let supports_alpha = matches!(
                 output
@@ -814,7 +971,7 @@ fn process_one(
         );
     } else {
         let (dst, _dots) =
-            filter::apply_with_iteration_counts(&rgb, params, &never_cancel, report_iteration)
+            filter::apply_with_iteration_counts(&rgb, params, &never_cancel, &mut report_iteration)
                 .with_context(|| frontend::gettext("Erreur lors du calcul du filtre"))?;
         if show_progress {
             eprintln!();
@@ -900,6 +1057,16 @@ fn save_dynamic_with_profile(
                 .map_err(image::ImageError::Unsupported)?;
             encoder.write_image(&bytes, width, height, color_type)
         }
+        Some("avif") => {
+            // The AVIF encoder of the `image` crate cannot embed an ICC
+            // profile. Do not drop it silently.
+            log::warn!(
+                "{}",
+                frontend::gettext("Le profil ICC n'est pas intégré dans les fichiers AVIF")
+            );
+            drop(file);
+            image.save(path)
+        }
         _ => image.save(path),
     }
 }
@@ -960,8 +1127,19 @@ mod tests {
             HalftoneMode::Dominant { n: 6, .. }
         );
         assert!(parse_halftone("dominant-1").is_err());
+        assert!(parse_halftone("dominant-32").is_ok());
+        assert!(parse_halftone("dominant-33").is_err());
         assert!(parse_halftone("dominant-x").is_err());
         assert!(parse_halftone("bogus").is_err());
+    }
+
+    #[test]
+    fn jobs_are_bounded() {
+        assert!(validate_jobs(0).is_ok()); // auto
+        assert!(validate_jobs(1).is_ok());
+        assert!(validate_jobs(64).is_ok());
+        assert!(validate_jobs(65).is_err());
+        assert!(validate_jobs(999_999).is_err());
     }
 
     #[test]
@@ -1000,6 +1178,48 @@ mod tests {
         assert_matches!(params.halftone, HalftoneMode::Dominant { n: 4, .. });
     }
 
+    #[test]
+    fn shape_options_default_and_reject_the_wrong_shape() {
+        let args = Args::parse_from(["pointimg", "--shape", "ellipse", "-i", "in.png"]);
+        let params = args.to_filter_params().unwrap();
+        assert_matches!(
+            params.dot_shape,
+            DotShape::Ellipse {
+                aspect,
+                angle_deg: 0.0
+            } if aspect == 1.5
+        );
+
+        let args = Args::parse_from(["pointimg", "--shape", "polygon", "-i", "in.png"]);
+        let params = args.to_filter_params().unwrap();
+        assert_matches!(params.dot_shape, DotShape::RegularPolygon { sides: 6 });
+
+        let args = Args::parse_from([
+            "pointimg",
+            "--shape",
+            "polygon",
+            "--polygon-sides",
+            "2",
+            "-i",
+            "in.png",
+        ]);
+        assert!(args.to_filter_params().is_err(), "2 côtés doit être refusé");
+
+        let args = Args::parse_from([
+            "pointimg",
+            "--shape",
+            "circle",
+            "--polygon-sides",
+            "5",
+            "-i",
+            "in.png",
+        ]);
+        assert!(
+            args.to_filter_params().is_err(),
+            "une option de polygone avec un cercle doit être refusée"
+        );
+    }
+
     // ── Generation of the output paths ───────────────────────────────────────
 
     #[test]
@@ -1029,6 +1249,55 @@ mod tests {
         );
         // Without an extension, the suffix is added at the end.
         assert_eq!(resolve("out/all", 3, 10), PathBuf::from("out/all_03"));
+    }
+
+    #[test]
+    fn resolve_output_path_only_looks_at_the_file_name() {
+        // A dot in a parent folder must never be mistaken for an extension.
+        assert_eq!(
+            resolve_output_path(
+                "out.dir/x",
+                std::path::Path::new("/tmp/a.jpg"),
+                0,
+                10,
+                false,
+                false
+            ),
+            PathBuf::from("out.dir/x_00")
+        );
+        assert_eq!(
+            resolve_output_path(
+                "out.dir/x.png",
+                std::path::Path::new("/tmp/a.jpg"),
+                2,
+                10,
+                false,
+                false
+            ),
+            PathBuf::from("out.dir/x_02.png")
+        );
+        assert_eq!(
+            resolve_output_path(
+                "out.dir/x",
+                std::path::Path::new("/tmp/a.jpg"),
+                0,
+                1,
+                false,
+                true
+            ),
+            PathBuf::from("out.dir/x.svg")
+        );
+        assert_eq!(
+            resolve_output_path(
+                "out.dir/x.png",
+                std::path::Path::new("/tmp/a.jpg"),
+                2,
+                10,
+                false,
+                true
+            ),
+            PathBuf::from("out.dir/x_02.svg")
+        );
     }
 
     #[test]
