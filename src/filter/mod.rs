@@ -1174,6 +1174,46 @@ mod tests {
     // ── apply_with_progress + cancel ─────────────────────────────────────────
 
     #[test]
+    fn quadtree_and_kmeans_radii_are_soft_capped() {
+        let src = image::RgbImage::from_fn(96, 96, |x, y| {
+            let t = (x * 11 + y * 7) % 101;
+            image::Rgb([
+                (t * 2 % 255) as u8,
+                (t * 5 % 255) as u8,
+                (t * 3 % 255) as u8,
+            ])
+        });
+        let params = FilterParams {
+            num_points: 120,
+            rng_seed: Some(42),
+            ..FilterParams::default()
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let density = compute_density_map(&src, params.variance_sensitivity);
+        let kmeans = compute_dots_kmeans(&src, &density, &params, &cancel).unwrap();
+
+        // `soft_cap_radius` never exceeds cap + cap/e, whatever the input.
+        // Each algorithm uses its own factor; check them separately.
+        for (name, dots, factor) in [
+            ("quadtree", dots_quadtree(&src, &params), 6.0),
+            ("kmeans", kmeans, 3.0),
+        ] {
+            let centers: Vec<(f32, f32)> = dots.iter().map(|d| (d.x, d.y)).collect();
+            let caps = nearest_neighbor_radii(&centers);
+            for (dot, nn) in dots.iter().zip(caps) {
+                let cap = nn * factor;
+                assert!(
+                    dot.radius <= cap * (1.0 + 1.0 / std::f32::consts::E) + 1e-3,
+                    "{name} : rayon non plafonné {} > {}",
+                    dot.radius,
+                    cap
+                );
+            }
+            assert!(dots.iter().any(|d| d.radius > 0.0));
+        }
+    }
+
+    #[test]
     fn apply_with_progress_calls_callback() {
         let img = solid_image(32, 32, 100, 150, 200);
         let params = FilterParams {

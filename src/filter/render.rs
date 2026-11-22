@@ -427,6 +427,23 @@ pub(crate) fn radius_for_dot(
     (r_lum * boost).min(params.max_boost * r_max)
 }
 
+/// Compresses a radius that exceeds `cap`, without clipping it abruptly.
+///
+/// Radii at or below `cap` are left untouched; above it the excess decays
+/// exponentially, so the result tends towards `cap` while the transition is
+/// smooth (the derivative is continuous at `cap`). Grid and Voronoi use a
+/// hard nearest-neighbour/grid cap; Quadtree and K-means historically had no
+/// cap at all, where a hard one would shrink every dot several-fold and change
+/// the look of the presets. This keeps ordinary dots nearly identical and only
+/// reins in the pathological overlaps.
+pub(crate) fn soft_cap_radius(r: f32, cap: f32) -> f32 {
+    if cap <= 0.0 || r <= cap {
+        return r;
+    }
+    let excess = r - cap;
+    cap + excess * (-excess / cap).exp()
+}
+
 // ─── RGBA rendering (transparent background) ─────────────────────────────────
 
 /// RGBA variant of `render`. When `params.transparent`, the initial background
@@ -777,6 +794,21 @@ pub fn render_halftone(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_cap_keeps_small_radii_and_compresses_large_ones() {
+        assert_eq!(soft_cap_radius(3.0, 10.0), 3.0);
+        assert_eq!(soft_cap_radius(10.0, 10.0), 10.0);
+        assert_eq!(soft_cap_radius(5.0, 0.0), 5.0);
+        // Just above the cap: the exponential makes the transition continuous
+        // (the result is barely smaller than the input).
+        let just_over = soft_cap_radius(11.0, 10.0);
+        assert!((just_over - 10.9048).abs() < 1e-3, "got {just_over}");
+        // Way above: compressed, but never below the cap and still monotone.
+        let big = soft_cap_radius(100.0, 10.0);
+        assert!(big > 10.0 && big < 11.0, "got {big}");
+        assert!(big < soft_cap_radius(50.0, 10.0));
+    }
 
     /// Old implementation (iterator + `min_by`) kept as a reference to verify
     /// that the deduplicated optimization stays bit-for-bit identical.

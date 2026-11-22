@@ -1,5 +1,6 @@
 use crate::filter::params::{Dot, FilterParams};
-use crate::filter::render::radius_for_dot;
+use crate::filter::render::{radius_for_dot, soft_cap_radius};
+use crate::filter::sampling::nearest_neighbor_radii;
 use crate::filter::util::luminance;
 use image::RgbImage;
 
@@ -125,6 +126,18 @@ pub(crate) fn dots_quadtree(src: &RgbImage, params: &FilterParams) -> Vec<Dot> {
     subdivide(
         &ii, 0, 0, width, height, min_cell, threshold, img_min, params, &mut dots,
     );
+
+    // Cell size is not bounded by the neighbour spacing: a dot emitted by a
+    // small, detailed cell could be enlarged (the cell ratio was read as a
+    // density) until it covered several other cells. A generous *soft* cap —
+    // six times the half-nearest-neighbour distance, against 0.8× in Voronoi —
+    // leaves ordinary dots virtually unchanged and only compresses the
+    // pathological ones, so the presets keep their overall look.
+    let centers: Vec<(f32, f32)> = dots.iter().map(|d| (d.x, d.y)).collect();
+    let caps = nearest_neighbor_radii(&centers);
+    for (dot, cap) in dots.iter_mut().zip(caps) {
+        dot.radius = soft_cap_radius(dot.radius, cap * 6.0);
+    }
     dots
 }
 

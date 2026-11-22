@@ -1,7 +1,6 @@
 use crate::filter::params::{Dot, FilterParams};
-use crate::filter::render::radius_for_dot;
-use crate::filter::render::render;
-use crate::filter::sampling::{importance_sample, make_rng_seed};
+use crate::filter::render::{radius_for_dot, render, soft_cap_radius};
+use crate::filter::sampling::{importance_sample, make_rng_seed, nearest_neighbor_radii};
 use crate::filter::seedgrid::SeedGrid;
 use crate::filter::util::luminance;
 use anyhow::Result;
@@ -242,20 +241,27 @@ pub(crate) fn dots_from_kmeans_centers(
     img_min: f32,
     params: &FilterParams,
 ) -> Vec<Dot> {
+    // Voronoi caps its radii at 0.8× the half-nearest-neighbour distance;
+    // K-means had no cap at all and could allocate a whole quadrant to one
+    // dot. Three times that spacing keeps the familiar dot sizes while
+    // compressing the extreme overlaps progressively (`soft_cap_radius`).
+    let caps = nearest_neighbor_radii(&centers.iter().map(|c| (c[0], c[1])).collect::<Vec<_>>());
     centers
         .iter()
-        .filter(|c| c[0] >= 0.0 && c[0] < width as f32 && c[1] >= 0.0 && c[1] < height as f32)
-        .map(|c| {
+        .enumerate()
+        .filter(|(_, c)| c[0] >= 0.0 && c[0] < width as f32 && c[1] >= 0.0 && c[1] < height as f32)
+        .map(|(index, c)| {
             let avg = [c[2] as u8, c[3] as u8, c[4] as u8];
             let lum = luminance(avg[0], avg[1], avg[2]);
             let cx = (c[0] as u32).min(width - 1);
             let cy = (c[1] as u32).min(height - 1);
             let d = density[(cy * width + cx) as usize];
+            let radius = radius_for_dot(lum, d, img_min, params);
             Dot {
                 x: c[0],
                 y: c[1],
                 color: avg,
-                radius: radius_for_dot(lum, d, img_min, params),
+                radius: soft_cap_radius(radius, caps[index] * 3.0),
             }
         })
         .collect()

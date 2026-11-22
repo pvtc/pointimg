@@ -33,6 +33,24 @@ const HAUTEUR: u32 = 180;
 /// almost black thumbnails - the CMYK Rosette most of all.
 const SOURCE: &str = "assets/examples/pexels-kofishelbyfotos-38152015.jpg";
 
+/// Stable file-name keys, in the same order as `builtin_presets()`.
+///
+/// The preset names are translated, so deriving the file name from
+/// `preset.name` created a *second* thumbnail per preset whenever the example
+/// was run under another locale. The lookup only uses the two-digit index;
+/// these keys keep the historical file names without depending on the locale.
+const CLES: [&str; 9] = [
+    "pointillisme-classique",
+    "stippling-fin",
+    "aplats-graphiques",
+    "rosette-cmjn",
+    "trame-fm--blue-noise",
+    "moire",
+    "mosaique",
+    "pastilles",
+    "calques-transparents",
+];
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let racine = racine_du_projet()?;
     let sortie = racine.join("assets/presets");
@@ -47,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let presets = filter::builtin_presets();
     for (index, preset) in presets.iter().enumerate() {
         let rendu = filtre(&source, &preset.params)?;
-        let chemin: PathBuf = sortie.join(format!("{:02}-{}.png", index, fichier_sur(preset.name)));
+        let chemin: PathBuf = sortie.join(format!("{:02}-{}.png", index, CLES[index]));
         rendu.save(&chemin)?;
         println!(
             "{:<22} {} ({}×{})",
@@ -98,25 +116,6 @@ fn redimensionner(
 }
 
 /// File name: lowercase, without accents or spaces.
-fn fichier_sur(nom: &str) -> String {
-    nom.to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'a'..='z' | '0'..='9' => c,
-            'à' | 'â' | 'ä' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'î' | 'ï' => 'i',
-            'ô' | 'ö' => 'o',
-            'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            ' ' | '-' | '(' | ')' | ',' | '\'' => '-',
-            _ => '-',
-        })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
-
 /// Repository root, deduced from the directory of the example binary
 /// (`target/<profile>/examples/preset_thumbnails`).
 fn racine_du_projet() -> Result<PathBuf, Box<dyn std::error::Error>> {
