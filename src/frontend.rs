@@ -244,6 +244,16 @@ impl Quality {
     }
 }
 
+/// Scale of the image a compute (and its density map) works on.
+///
+/// A final pass always uses the full source, even in Half/Quarter preview
+/// mode. Computing this value in one place is what keeps a density map paired
+/// with the resolution it was computed at: a mismatch makes the cached-path
+/// check fail with "density map invalide".
+pub fn compute_scale(final_pass: bool, quality: Quality) -> f32 {
+    if final_pass { 1.0 } else { quality.scale() }
+}
+
 /// Distribution of a value along a slider.
 ///
 /// A linear track would be unusable on the setting ranges of pointimg:
@@ -1229,6 +1239,16 @@ mod tests {
         p.dot_shape = DotShape::RegularPolygon { sides: 6 };
         assert!(!setting_applies(&p, Setting::EllipseOptions));
         assert!(setting_applies(&p, Setting::PolygonOptions));
+    }
+
+    #[test]
+    fn compute_scale_ignore_la_qualite_sur_un_passage_final() {
+        assert_eq!(compute_scale(false, Quality::Half), 0.5);
+        assert_eq!(compute_scale(false, Quality::Quarter), 0.25);
+        assert_eq!(compute_scale(false, Quality::Full), 1.0);
+        for quality in [Quality::Half, Quality::Quarter, Quality::Full] {
+            assert_eq!(compute_scale(true, quality), 1.0);
+        }
     }
 
     #[test]

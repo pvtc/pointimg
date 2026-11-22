@@ -101,11 +101,7 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
         // The density map is only valid at the resolution where it was
         // computed: a 1/2 preview followed by a full-resolution final pass
         // must recompute its own.
-        let scale = if st.final_pass {
-            1.0
-        } else {
-            st.quality.scale()
-        };
+        let scale = frontend::compute_scale(st.final_pass, st.quality);
         let density = if (st.density_scale - scale).abs() < f32::EPSILON {
             st.density_data.clone()
         } else {
@@ -178,7 +174,11 @@ pub(crate) fn start_density(state: &Rc<RefCell<State>>) {
         st.density_data = None;
         st.density_scale = 0.0;
         st.density_texture = None;
-        (generation, st.tx.clone(), st.quality.scale())
+        (
+            generation,
+            st.tx.clone(),
+            frontend::compute_scale(st.final_pass, st.quality),
+        )
     };
     std::thread::spawn(move || {
         let (w, h) = src.dimensions();
@@ -912,7 +912,13 @@ fn run_worker(
         }
     };
 
-    let result = if let Some(density) = density.as_deref() {
+    // Defensive check: a stale cache from another resolution or image must
+    // never make a render fail with "density map invalide".
+    let expected_len = (src.width() as usize).saturating_mul(src.height() as usize);
+    let result = if let Some(density) = density
+        .as_deref()
+        .filter(|density| density.len() == expected_len)
+    {
         filter::apply_with_progress_cached(src.as_ref(), &params, &cancel, density, &mut publish)
     } else {
         filter::apply_with_progress(src.as_ref(), &params, &cancel, &mut publish)

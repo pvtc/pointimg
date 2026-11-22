@@ -47,11 +47,7 @@ impl App {
         let params = self.params.clone();
         // The density map is only reusable by a compute of the same resolution.
         // Like GTK, the final pass uses the full-resolution scale (1.0).
-        let scale = if self.final_pass {
-            1.0
-        } else {
-            self.quality.scale()
-        };
+        let scale = frontend::compute_scale(self.final_pass, self.quality);
         let density_data = if (self.density_scale - scale).abs() < f32::EPSILON {
             Arc::clone(&self.density_data)
         } else {
@@ -103,11 +99,7 @@ impl App {
         // Same rule as `start_compute`: the final pass works on the full image.
         // The worker publishes this scale with its result so that the map can
         // later be reused only by computes of the same resolution.
-        let scale = if self.final_pass {
-            1.0
-        } else {
-            self.quality.scale()
-        };
+        let scale = frontend::compute_scale(self.final_pass, self.quality);
         let sensitivity = self.params.variance_sensitivity;
         let result = Arc::clone(&self.density_result);
         let data = Arc::clone(&self.density_data);
@@ -226,7 +218,15 @@ fn run_compute_worker(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let res = if let Some(density) = cached_density.as_deref() {
+    // A cached map is only usable at the exact resolution of this compute.
+    // Even with the shared scale bookkeeping, a stale worker may publish a
+    // map computed for another image/quality; ignoring it is cheaper and
+    // safer than failing the whole render.
+    let expected_len = (src.width() as usize).saturating_mul(src.height() as usize);
+    let res = if let Some(density) = cached_density
+        .as_deref()
+        .filter(|density| density.len() == expected_len)
+    {
         filter::apply_with_progress_cached(
             &src,
             &params,
