@@ -1026,8 +1026,8 @@ msgstr "Image too large ({} pixels), maximum: {} pixels"
 msgid "Image trop grande ({}x{}), maximum autorise: {}x{}"
 msgstr "Image too large ({}x{}), maximum allowed: {}x{}"
 
-#: src/filter/svg.rs:149
-#: src/filter/svg.rs:22
+#: src/filter/svg.rs:173
+#: src/filter/svg.rs:23
 #: src/gtk/files.rs:408
 #: src/gui/save.rs:208
 msgid "Image vide"
@@ -1180,7 +1180,7 @@ msgstr "the engine accepts a value the UI should not offer"
 msgid "Le profil ICC n'est pas intégré dans les fichiers AVIF"
 msgstr "The ICC profile is not embedded in AVIF files"
 
-#: src/filter/svg.rs:28
+#: src/filter/svg.rs:29
 msgid "Le rendu SVG contient un point invalide"
 msgstr "The SVG render contains an invalid dot"
 

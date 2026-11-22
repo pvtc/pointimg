@@ -105,6 +105,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Quadtree and K-means dot sizes**: neither algorithm capped its radius, so a
+  dot could cover several neighbours (up to ~7× the nearest-neighbour spacing
+  in Quadtree). A smooth cap now compresses only the oversized dots and leaves
+  ordinary ones almost unchanged (median radius −30 % on a sample image), so
+  the presets keep their look. Preset thumbnails were regenerated, and their
+  file names are now locale-independent: running the generator under another
+  language used to create a second set of files.
+- **Gamma with a reduced palette**: the raster path quantized colors in linear
+  space and re-encoded them to sRGB, while SVG quantized the already-sRGB dots,
+  so the two exports of the same image used different palettes. SVG now
+  quantizes through linear space as well when `--gamma` is active.
 - **Parameter validation and resource limits**: `dominant-N` is bounded to
   2–32 both by the CLI and by `validate_params` (a preset with a huge `N`
   allocated one full-resolution map per channel); CMYK screen angles and the

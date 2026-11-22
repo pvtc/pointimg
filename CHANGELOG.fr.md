@@ -111,6 +111,19 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Corrigé
 
+- **Taille des points Quadtree et K-means** : aucun des deux ne plafonnait son
+  rayon, si bien qu'un point pouvait couvrir plusieurs voisins (jusqu'à ~7×
+  l'espacement entre voisins pour le quadtree). Un plafond progressif ne
+  compresse désormais que les points excessifs et laisse les autres presque
+  intacts (rayon médian −30 % sur une image test), pour préserver l'allure des
+  presets. Les vignettes ont été régénérées et leurs noms de fichiers ne
+  dépendent plus de la langue : le générateur créait un second jeu de fichiers
+  quand on le lançait sous une autre locale.
+- **Gamma avec palette réduite** : le chemin raster quantifiait les couleurs en
+  espace linéaire puis les ré-encodeait en sRGB, alors que le SVG quantifiait
+  des points déjà sRGB ; les deux exports d'une même image n'avaient donc pas
+  la même palette. Le SVG passe désormais aussi par l'espace linéaire quand
+  `--gamma` est actif.
 - **Validation des paramètres et limites de ressources** : `dominant-N` est
   borné à 2–32 côté CLI et dans `validate_params` (un preset avec un `N`
   énorme allouait une carte pleine résolution par canal) ; les angles CMYK et
