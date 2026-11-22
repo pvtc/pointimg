@@ -111,6 +111,44 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Corrigé
 
+- **Validation des paramètres et limites de ressources** : `dominant-N` est
+  borné à 2–32 côté CLI et dans `validate_params` (un preset avec un `N`
+  énorme allouait une carte pleine résolution par canal) ; les angles CMYK et
+  l'angle de base sont vérifiés finis, au lieu de produire des points NaN qui
+  perdaient silencieusement une encre et faisaient échouer l'export SVG.
+- **Erreurs CLI exploitables** : les journaux de batch et le récapitulatif final
+  affichent toute la chaîne anyhow ; `--help` ne mangle plus le token d'index ;
+  les chemins ICC conservent leur casse ; les motifs de sortie ne touchent que
+  le nom de fichier (un point dans un dossier n'est pas une extension) ; les
+  collisions de sortie sont refusées ; `--jobs` est borné ; les globs ignorent
+  les fichiers non pris en charge ; la version des presets est vérifiée dans
+  les deux formats TOML et une table `[params]` mal formée pointe au bon
+  endroit ; les dossiers parents sont créés ; les presets sont écrits
+  atomiquement ; `--output-profile` explicite est refusé avant toute lecture
+  ICC pour un SVG ; les options de forme sont validées au lieu d'être
+  silencieusement corrigées. L'avertissement dithering n'est émis qu'une fois
+  et la progression est aussi annoncée sur le chemin transparent.
+- **Parité raster/SVG** : les polygones réguliers utilisent la même convention
+  de sommets dans les deux rendus (décalage de 30° pour les hexagones), le
+  halftone respecte une palette réduite en raster comme en SVG, et un halftone
+  transparent conserve des pixels alpha partiel ou nul au lieu de rendre
+  opaques tous les pixels touchés.
+- **Interface egui** : Stop ne relance plus le calcul, undo/redo reconstruit
+  l'image aplatie, le cache de carte de densité est réellement réutilisé, les
+  tailles d'export ne sont mesurées qu'une fois par résultat, les vignettes de
+  presets ne sont chargées qu'une fois, la navigation entre presets boucle
+  dans les deux sens, et Échap/Ctrl+C/glisser-déposer suivent les mêmes règles
+  que GTK.
+- **Interface GTK** : un résultat d'aperçu périmé ne peut plus annuler un
+  passage pleine résolution en attente, charger une nouvelle image réinitialise
+  ce passage, l'export et la copie exigent un résultat final, l'image source est
+  partagée par `Arc` au lieu d'être clonée à chaque aperçu, et le breakpoint
+  de fenêtre étroite ne s'annule plus via le signal miroir du bouton.
+- **AVIF et décodage d'entrée** : les helpers d'extension conservent l'alpha
+  AVIF et reconnaissent le format, avec un avertissement quand un profil ICC
+  ne peut pas être intégré ; l'image d'entrée n'est décodée qu'une fois au lieu
+  d'être rouverte pour une vérification de dimensions.
+
 - **Job de parité GPU** : `--features gpu` compilait `wgpu` sans aucun backend
   (`default-features = false` ne gardait que `wgsl`), donc le premier `Instance`
   paniquait avec « No wgpu backend feature … was enabled » ; la compilation GUI

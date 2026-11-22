@@ -9,7 +9,7 @@ A pointillist filter that transforms images into compositions of colored dots of
 
 ## Features
 
-- **4 algorithms**: Grid, K-means, Voronoi (weighted Lloyd), Adaptive Quadtree
+- **5 algorithms**: Grid, K-means, Voronoi (weighted Lloyd), Adaptive Quadtree, Halftone (CMYK rosette / dominant colors)
 - **4 dot shapes**: Circle, Square, Ellipse (aspect + rotation), Regular Polygon (3-12 sides)
 - **Density map**: automatic redistribution of dots based on local detail
 - **Export PNG and SVG** vector
@@ -27,7 +27,7 @@ A pointillist filter that transforms images into compositions of colored dots of
 - **CMYK rosette** & **N-colors dominant** halftone (`--halftone cmyk|dominant-N`) — true ink-over-ink multiply compositing, AM rotating-screen or FM stochastic-blue-noise screening
 - **Output formats**: PNG/JPEG/BMP/TIFF/WebP by default; AVIF via `--features avif`
 - **SVG export**: true vector dots; halftone inks use `mix-blend-mode: multiply`. Dithering is a raster pass and is not reproduced in SVG (a warning is emitted)
-- **Color profiles**: embedded ICC input profiles are detected automatically; sRGB, Display-P3, and `.icc` files are accepted with `--input-profile` and `--output-profile`
+- **Color profiles**: `--input-profile` accepts `auto` (embedded profile, otherwise sRGB), `srgb`, `display-p3` and `.icc` paths. `--output-profile` accepts only `srgb` (default), `auto` (no profile embedded) or a path to an `.icc` file — there is no `display-p3` keyword for output (use an explicit `.icc` file), and it is rejected for SVG exports
 - **Optional GPU density pass**: build with `--features gpu`, enable with
   `POINTIMG_GPU=1`; CPU/SAT fallback remains automatic
 

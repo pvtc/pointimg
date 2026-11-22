@@ -105,6 +105,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Parameter validation and resource limits**: `dominant-N` is bounded to
+  2–32 both by the CLI and by `validate_params` (a preset with a huge `N`
+  allocated one full-resolution map per channel); CMYK screen angles and the
+  dominant base angle are checked finite, instead of producing NaN dots that
+  silently dropped an ink and made SVG export fail.
+- **Actionable CLI errors**: batch logs and the final recap now show the whole
+  anyhow chain; `--help` no longer mangles the batch index token; ICC paths keep
+  their case; output patterns only touch the file name (a dot in a directory is
+  not an extension); colliding outputs are rejected; `--jobs` is bounded;
+  globs skip unsupported files; preset versions are checked in both TOML
+  layouts and malformed `[params]` tables point at the right field; parent
+  directories are created; presets are saved atomically; an explicit
+  `--output-profile` is rejected before any ICC file is read for SVG; shape
+  options are validated instead of being silently clamped or ignored. The
+  dithering warning is emitted once per run and progress is reported on the
+  transparent path too.
+- **Raster/SVG parity**: regular polygons now use the same vertex convention
+  in both renderers (30° shift for hexagons), halftone honors a reduced palette
+  in the raster path as it already did in SVG, and a transparent halftone keeps
+  partial/zero alpha instead of turning every touched pixel opaque.
+- **egui front-end**: Stop no longer restarts the compute, undo/redo rebuilds
+  the flattened source, the density-map cache is actually reused, export sizes
+  are measured once per result, preset thumbnails are loaded once, preset
+  cycling wraps at both ends, and Esc/Ctrl+C/drag & drop follow the same rules
+  as GTK.
+- **GTK front-end**: a stale preview result can no longer cancel a pending
+  full-resolution pass, loading a new image resets that pass, export/copy
+  require a final result, the source image is shared through `Arc` instead of
+  being cloned on each preview, and the narrow-window panel breakpoint no
+  longer cancels itself through its mirrored toggle signal.
+- **AVIF and input decoding**: the shared extension helpers preserve AVIF
+  alpha and recognize the format, with a warning when an ICC profile cannot be
+  embedded; the input file is decoded once instead of being reopened for a
+  dimensions check.
+
 - **GPU parity job**: `--features gpu` built `wgpu` without any backend
   (`default-features = false` only kept `wgsl`), so the first `Instance` panicked
   with “No wgpu backend feature … was enabled”; the GUI build masked it by
