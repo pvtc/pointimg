@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Irrelevant settings are greyed out instead of hidden**: both interfaces now
+  use the same `frontend::setting_applies` policy to disable controls that
+  cannot change the current render — grid columns outside Grid, Lloyd
+  iterations outside K-means/Voronoi, the seed on deterministic algorithms and
+  with AM screening, all placement settings under Halftone, and the options of
+  the unselected dot shape. The controls remain visible so they can be
+  discovered, and one shared table keeps egui and GTK from diverging.
 - **egui/eframe 0.37**: the GUI stack moves from 0.36 to 0.37. The only
   adjustment needed here is `egui::Id::new` → `egui::Id::unique`, renamed
   upstream. Dependabot now groups the two crates: split, each bump left the

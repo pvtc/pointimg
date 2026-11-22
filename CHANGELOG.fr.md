@@ -9,6 +9,14 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Modifié
 
+- **Les réglages sans effet sont grisés au lieu d'être masqués** : les deux
+  interfaces utilisent la même politique `frontend::setting_applies` pour
+  désactiver les contrôles qui ne peuvent pas changer le rendu courant —
+  colonnes de grille hors Grid, itérations de Lloyd hors K-means/Voronoi,
+  graine sur les algorithmes déterministes et avec le screening AM, tous les
+  réglages de placement sous Halftone, et les options de la forme non
+  sélectionnée. Les contrôles restent visibles pour être découvrables, et une
+  table partagée évite toute divergence entre egui et GTK.
 - **egui/eframe 0.37** : la pile GUI passe de 0.36 à 0.37. Seul ajustement
   nécessaire ici : `egui::Id::new` → `egui::Id::unique`, renommé en amont.
   Dependabot groupe désormais les deux crates : séparées, chaque mise à jour
