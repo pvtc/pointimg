@@ -143,3 +143,46 @@ fn le_halftone_passe_aussi_par_le_chemin_sans_apercus() {
     let attendu = filter::apply(&src, &params).expect("chemin direct");
     assert_eq!(image, attendu, "le rendu halftone doit être identique");
 }
+
+/// The transparent CLI export must not diverge from `apply_rgba`: gamma
+/// re-encoding, palette quantization and dithering all run inside the RGBA
+/// pipeline, so the progress path has to mirror it instead of rendering sRGB
+/// dots a second time.
+#[test]
+fn le_chemin_rgba_sans_apercus_rend_comme_apply_rgba() {
+    let src = source(64, 48);
+    for algorithm in [Algorithm::Voronoi, Algorithm::Halftone] {
+        let mut params = base(algorithm);
+        params.transparent = true;
+        params.gamma_correct = true;
+        params.palette_size = Some(4);
+        params.rng_seed = Some(42);
+        params.num_points = 80;
+        if algorithm == Algorithm::Halftone {
+            params.halftone = HalftoneMode::Dominant {
+                n: 3,
+                base_angle_deg: 15.0,
+            };
+        }
+
+        let cancel = AtomicBool::new(false);
+        let (attendu, dots_attendus) = filter::apply_rgba(&src, &params).expect("chemin direct");
+        let mut annonces = Vec::new();
+        let (image, dots) =
+            filter::apply_rgba_with_iterations(&src, &params, &cancel, |iter, total| {
+                assert!(iter <= total);
+                annonces.push(iter);
+            })
+            .expect("chemin RGBA sans aperçus");
+
+        assert_eq!(image, attendu, "{algorithm:?} : image RGBA différente");
+        assert_eq!(dots.len(), dots_attendus.len());
+        for (a, b) in dots.iter().zip(dots_attendus.iter()) {
+            assert_eq!(a.x, b.x);
+            assert_eq!(a.y, b.y);
+            assert_eq!(a.radius, b.radius);
+            assert_eq!(a.color, b.color);
+        }
+        assert!(!annonces.is_empty(), "la progression doit être annoncée");
+    }
+}

@@ -256,6 +256,11 @@ fn draw_dot_clipped(
 }
 
 /// Tests whether (px, py) is inside a regular polygon with `n` sides of radius `r`.
+///
+/// Vertices follow the SVG convention: the first one sits at `-π/2` (top),
+/// then every `2π/n` (see `svg::render_svg_from_dots`). Rotating the query
+/// point by `+π/2` maps those vertices onto the `k·2π/n` directions used by
+/// the sector test below, keeping the raster and SVG shapes in sync.
 pub(crate) fn point_in_regular_polygon(px: f32, py: f32, r: f32, n: usize) -> bool {
     let d = (px * px + py * py).sqrt();
     if d > r {
@@ -264,7 +269,7 @@ pub(crate) fn point_in_regular_polygon(px: f32, py: f32, r: f32, n: usize) -> bo
     if d == 0.0 {
         return true;
     }
-    let angle = py.atan2(px);
+    let angle = py.atan2(px) + PI / 2.0;
     let sector_angle = 2.0 * PI / n as f32;
     let sector = ((angle % sector_angle) + sector_angle) % sector_angle;
     let apothem_angle = sector - sector_angle / 2.0;
@@ -561,32 +566,66 @@ fn blend_rgba_band(band: &mut [u8], off: usize, color: [u8; 3], coverage: u32) {
 /// two successive inks make each of them absorb a complementary part. Unlike
 /// "over" mode, the result of Magenta + Yellow is truly Red and not a
 /// yellow/magenta stacking.
-fn blend_multiply_coverage(dst: &mut RgbaImage, px: u32, py: u32, ink: [u8; 3], coverage: u32) {
+fn blend_multiply_coverage(
+    dst: &mut RgbaImage,
+    px: u32,
+    py: u32,
+    ink: [u8; 3],
+    coverage: u32,
+    transparent: bool,
+) {
     debug_assert!(coverage > 0 && coverage <= AA_TOTAL);
     // alpha in [0, 1] = fraction of the pixel covered by the dot.
     let a = coverage as f32 / AA_TOTAL as f32;
-    if a >= 1.0 {
-        // Multiply pleine : dst[i] = dst[i] * mask[i] / 255.
-        let p = dst.get_pixel_mut(px, py);
-        p[0] = ((p[0] as u32 * ink[0] as u32) / 255) as u8;
-        p[1] = ((p[1] as u32 * ink[1] as u32) / 255) as u8;
-        p[2] = ((p[2] as u32 * ink[2] as u32) / 255) as u8;
-        // In multiply mode, the paper stays opaque: alpha is forced to 255.
+    let p = dst.get_pixel_mut(px, py);
+
+    if !transparent {
+        // Opaque paper: keep the historical multiply exactly (alpha 255).
+        if a >= 1.0 {
+            // Multiply pleine : dst[i] = dst[i] * mask[i] / 255.
+            p[0] = ((p[0] as u32 * ink[0] as u32) / 255) as u8;
+            p[1] = ((p[1] as u32 * ink[1] as u32) / 255) as u8;
+            p[2] = ((p[2] as u32 * ink[2] as u32) / 255) as u8;
+            p[3] = 255;
+            return;
+        }
+        for c in 0..3 {
+            let dst_v = p[c] as f32;
+            let mask = ink[c] as f32 / 255.0;
+            // dst_after_full_ink = dst_v * mask
+            // blended = dst_v * (1 - a) + dst_after_full_ink * a
+            //         = dst_v * (1 - a + a * mask)
+            let factor = 1.0 - a + a * mask;
+            let v = dst_v * factor + 0.5;
+            p[c] = if v > 255.0 { 255 } else { v as u8 };
+        }
         p[3] = 255;
         return;
     }
-    let p = dst.get_pixel_mut(px, py);
+
+    // Transparent paper: the ink covers a fraction `a` of the pixel. Compose
+    // the alpha in source-over (out_a = a + dst_a·(1-a)), then un-premultiply
+    // the RGB so the color stays correct even when dst_a < 255. A pixel that
+    // is only touched by 1/16 of a dot keeps alpha ≈ 16 instead of becoming
+    // fully opaque. With dst_a = 1 the formula reduces to the opaque case.
+    let dst_a = p[3] as f32 / 255.0;
+    let out_a = a + dst_a * (1.0 - a);
+    if out_a <= 0.0 {
+        return;
+    }
+    let inv_out = 1.0 / out_a;
     for c in 0..3 {
         let dst_v = p[c] as f32;
         let mask = ink[c] as f32 / 255.0;
-        // dst_after_full_ink = dst_v * mask
-        // blended = dst_v * (1 - a) + dst_after_full_ink * a
-        //         = dst_v * (1 - a + a * mask)
-        let factor = 1.0 - a + a * mask;
-        let v = dst_v * factor + 0.5;
+        // Fully-inked color = dst color multiplied by the ink transmission
+        // (the multiply of the opaque path), used as the source of the
+        // source-over composite.
+        let inked = dst_v * mask;
+        let premul = a * inked + dst_a * (1.0 - a) * dst_v;
+        let v = premul * inv_out + 0.5;
         p[c] = if v > 255.0 { 255 } else { v as u8 };
     }
-    p[3] = 255;
+    p[3] = (out_a * 255.0 + 0.5) as u8;
 }
 
 fn draw_dot_halftone(
@@ -596,6 +635,7 @@ fn draw_dot_halftone(
     r_f: f32,
     ink: [u8; 3],
     shape: DotShape,
+    transparent: bool,
 ) {
     let (iw, ih) = dst.dimensions();
 
@@ -627,7 +667,7 @@ fn draw_dot_halftone(
                     }
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| lx * lx + ly * ly <= r2);
                     if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov);
+                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
                     }
                 }
             }
@@ -645,7 +685,7 @@ fn draw_dot_halftone(
                         lx.abs() <= r_f && ly.abs() <= r_f
                     });
                     if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov);
+                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
                     }
                 }
             }
@@ -669,7 +709,7 @@ fn draw_dot_halftone(
                         (rx / a_axis).powi(2) + (ry / b_axis).powi(2) <= 1.0
                     });
                     if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov);
+                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
                     }
                 }
             }
@@ -688,7 +728,7 @@ fn draw_dot_halftone(
                         point_in_regular_polygon(lx, ly, r_f, n)
                     });
                     if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov);
+                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
                     }
                 }
             }
@@ -728,6 +768,7 @@ pub fn render_halftone(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> R
             dot.radius,
             dot.color,
             params.dot_shape,
+            params.transparent,
         );
     }
     dst

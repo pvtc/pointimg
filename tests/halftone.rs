@@ -1,7 +1,7 @@
 //! Integration tests for the halftone mode (CMYK rosette + dominant colors).
 
 use image::RgbImage;
-use pointimg::filter::{self, FilterParams, HalftoneMode, Screening};
+use pointimg::filter::{self, Algorithm, Dot, FilterParams, HalftoneMode, Screening};
 use std::sync::atomic::AtomicBool;
 
 fn checkerboard(w: u32, h: u32) -> RgbImage {
@@ -232,4 +232,107 @@ fn halftone_params_toml_round_trip() {
     assert_eq!(back.halftone, params.halftone);
     assert_eq!(back.screening, params.screening);
     assert_eq!(back.halftone_frequency, params.halftone_frequency);
+}
+
+/// 4×4 coverage of a pixel by a circle — mirrors `coverage_aa` so the test can
+/// recompute the historical opaque-multiply result independently.
+fn circle_coverage(px: f32, py: f32, cx: f32, cy: f32, r: f32) -> u32 {
+    let inside = |lx: f32, ly: f32| lx * lx + ly * ly <= r * r;
+    let lx_lo = px - 0.5 - cx;
+    let lx_hi = lx_lo + 1.0;
+    let ly_lo = py - 0.5 - cy;
+    let ly_hi = ly_lo + 1.0;
+    let (c00, c10) = (inside(lx_lo, ly_lo), inside(lx_hi, ly_lo));
+    let (c01, c11) = (inside(lx_lo, ly_hi), inside(lx_hi, ly_hi));
+    if c00 && c10 && c01 && c11 {
+        return 16;
+    }
+    if !c00 && !c10 && !c01 && !c11 && !inside(lx_lo + 0.5, ly_lo + 0.5) {
+        return 0;
+    }
+    let mut count = 0;
+    for sy in 0..4u32 {
+        let ly = ly_lo + (sy as f32 + 0.5) * 0.25;
+        for sx in 0..4u32 {
+            let lx = lx_lo + (sx as f32 + 0.5) * 0.25;
+            if inside(lx, ly) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn halftone_transparent_keeps_partial_alpha_and_opaque_rgb_unchanged() {
+    let img = RgbImage::from_pixel(10, 10, image::Rgb([255, 255, 255]));
+    let ink = [0u8, 255, 255];
+    let dots = [Dot {
+        x: 4.5,
+        y: 4.5,
+        color: ink,
+        radius: 2.5,
+    }];
+    let base = FilterParams {
+        algorithm: Algorithm::Halftone,
+        halftone: HalftoneMode::Cmyk {
+            angles: [15.0, 75.0, 0.0, 45.0],
+        },
+        ..FilterParams::default()
+    };
+
+    // Opaque paper: alpha stays 255 and every RGB channel equals the old
+    // multiply formula `dst * (1 - a + a * mask)`.
+    let opaque = filter::render_halftone(&img, &dots, &base);
+    assert!(
+        opaque.pixels().all(|p| p[3] == 255),
+        "un fond opaque doit rester entièrement opaque"
+    );
+    for (x, y, p) in opaque.enumerate_pixels() {
+        let cov = circle_coverage(x as f32, y as f32, 4.5, 4.5, 2.5);
+        let a = cov as f32 / 16.0;
+        let expected = std::array::from_fn::<u8, 3, _>(|c| {
+            let v = 255.0 * (1.0 - a + a * ink[c] as f32 / 255.0) + 0.5;
+            if v > 255.0 { 255 } else { v as u8 }
+        });
+        assert_eq!(
+            [p[0], p[1], p[2]],
+            expected,
+            "RGB opaque inchangé en ({x},{y})"
+        );
+    }
+
+    // Transparent paper: the ink only covers `a` of each touched pixel.
+    let transparent = filter::render_halftone(
+        &img,
+        &dots,
+        &FilterParams {
+            transparent: true,
+            ..base.clone()
+        },
+    );
+    let (mut n_zero, mut n_partial, mut n_full) = (0, 0, 0);
+    for (x, y, p) in transparent.enumerate_pixels() {
+        match p[3] {
+            0 => n_zero += 1,
+            255 => n_full += 1,
+            a => {
+                assert_eq!(
+                    [p[0], p[1], p[2]],
+                    ink,
+                    "la couleur de l'encre doit rester correcte (alpha {a}) en ({x},{y})"
+                );
+                n_partial += 1;
+            }
+        }
+    }
+    assert!(
+        n_zero > 0,
+        "des pixels doivent rester alpha=0 entre les dots"
+    );
+    assert!(
+        n_partial > 0,
+        "des pixels doivent avoir 0 < alpha < 255 sur les bords anti-aliasés"
+    );
+    assert!(n_full > 0, "le cœur du dot doit être opaque");
 }

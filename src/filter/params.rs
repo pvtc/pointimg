@@ -209,16 +209,41 @@ impl FilterParams {
 
     /// Rebuilds the parameters from a TOML string.
     pub fn from_toml_str(s: &str) -> Result<Self> {
-        if let Ok(document) = toml::from_str::<PresetDocument>(s) {
-            if document.preset_version != PRESET_FORMAT_VERSION {
+        let value: toml::Value =
+            toml::from_str(s).map_err(|e| anyhow!("preset TOML invalide : {e}"))?;
+
+        // The version belongs to both layouts. Checking it on the raw TOML
+        // value avoids accepting a future flat preset as if its defaults were
+        // the current ones (the nested document alone used to be checked).
+        if let Some(version) = value.get("preset_version") {
+            let got = version
+                .as_integer()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| version.to_string());
+            if got != PRESET_FORMAT_VERSION.to_string() {
                 return Err(anyhow!(
                     crate::frontend::gettext(
                         "version de preset {} non supportée (version actuelle : {})"
                     )
-                    .replacen("{}", &document.preset_version.to_string(), 1)
+                    .replacen("{}", &got, 1)
                     .replacen("{}", &PRESET_FORMAT_VERSION.to_string(), 1)
                 ));
             }
+        }
+
+        if value
+            .as_table()
+            .is_some_and(|table| table.contains_key("params"))
+        {
+            // Report the error from the nested document: falling back to a
+            // flat parse blamed `algorithm` at line 1 for a typo in
+            // `[params]`.
+            let document: PresetDocument = toml::from_str(s).map_err(|e| {
+                anyhow!(
+                    crate::frontend::gettext("table [params] invalide : {}")
+                        .replace("{}", &e.to_string())
+                )
+            })?;
             return Ok(document.params);
         }
 
@@ -368,6 +393,18 @@ fn validate_halftone(p: &FilterParams) -> Result<()> {
             "l'algorithme Halftone nécessite un mode cmyk ou dominant"
         )));
     }
+    // Each dominant channel owns a full-resolution coverage map. An unbounded
+    // `n` (e.g. `dominant-1000000`) would allocate gigabytes. The GUI spin row
+    // and `estimate_memory_bytes_for` both cap it at 32 — enforce the same
+    // bound here so presets cannot bypass it.
+    if let HalftoneMode::Dominant { n, .. } = &p.halftone
+        && !(2..=32).contains(n)
+    {
+        return Err(anyhow!(
+            crate::frontend::gettext("halftone_dominant_n doit etre entre 2 et 32, got {}")
+                .replace("{}", &n.to_string())
+        ));
+    }
     if p.halftone_frequency <= 0.0 {
         return Err(anyhow!(
             crate::frontend::gettext("halftone_frequency doit etre > 0, got {}")
@@ -429,6 +466,17 @@ fn validate_shapes(p: &FilterParams) -> Result<()> {
 /// No infinite or NaN value: they would travel through the whole pipeline
 /// unseen, and come out as black pixels or random artifacts.
 fn validate_finite(p: &FilterParams) -> Result<()> {
+    fn check(name: &str, value: f32) -> Result<()> {
+        if !value.is_finite() {
+            return Err(anyhow!(
+                crate::frontend::gettext("{} doit etre fini, got {}")
+                    .replacen("{}", name, 1)
+                    .replacen("{}", &value.to_string(), 1)
+            ));
+        }
+        Ok(())
+    }
+
     for (name, value) in [
         ("min_radius_ratio", p.min_radius_ratio),
         ("max_radius_ratio", p.max_radius_ratio),
@@ -439,13 +487,20 @@ fn validate_finite(p: &FilterParams) -> Result<()> {
         ("halftone_min_radius_ratio", p.halftone_min_radius_ratio),
         ("halftone_max_dot_ratio", p.halftone_max_dot_ratio),
     ] {
-        if !value.is_finite() {
-            return Err(anyhow!(
-                crate::frontend::gettext("{} doit etre fini, got {}")
-                    .replacen("{}", name, 1)
-                    .replacen("{}", &value.to_string(), 1)
-            ));
+        check(name, value)?;
+    }
+    // Screen angles go straight into trigonometric functions: a NaN would
+    // produce dots with NaN coordinates (lost channels in raster, SVG error).
+    match &p.halftone {
+        HalftoneMode::Cmyk { angles } => {
+            for (i, angle) in angles.iter().enumerate() {
+                check(&format!("halftone_cmyk_angles[{i}]"), *angle)?;
+            }
         }
+        HalftoneMode::Dominant { base_angle_deg, .. } => {
+            check("halftone_base_angle_deg", *base_angle_deg)?
+        }
+        HalftoneMode::Off => {}
     }
     Ok(())
 }

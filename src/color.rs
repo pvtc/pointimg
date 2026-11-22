@@ -83,7 +83,10 @@ pub fn output_profile_from_spec(spec: &str) -> Result<Option<(ColorProfile, Vec<
 /// Builds a `ColorProfile` from a specification: `auto` (embedded profile when
 /// present), `srgb`, `display-p3` or an `.icc` path.
 pub fn profile_from_spec(spec: &str, embedded: Option<&[u8]>) -> Result<ColorProfile> {
-    match spec.to_ascii_lowercase().as_str() {
+    // Only the keywords are case-insensitive. `spec` itself is a path when it
+    // is not one of them: lowercasing it would lose the real file name.
+    let keyword = spec.to_ascii_lowercase();
+    match keyword.as_str() {
         "auto" => match embedded {
             Some(bytes) => ColorProfile::new_from_slice(bytes).map_err(|e| {
                 anyhow!(
@@ -95,15 +98,15 @@ pub fn profile_from_spec(spec: &str, embedded: Option<&[u8]>) -> Result<ColorPro
         },
         "srgb" => Ok(ColorProfile::new_srgb()),
         "display-p3" | "display_p3" | "p3" => Ok(ColorProfile::new_display_p3()),
-        path => {
-            let bytes = std::fs::read(path).with_context(|| {
+        _ => {
+            let bytes = std::fs::read(spec).with_context(|| {
                 crate::frontend::gettext("Impossible de lire le profil ICC '{}'")
-                    .replace("{}", path)
+                    .replace("{}", spec)
             })?;
             ColorProfile::new_from_slice(&bytes).map_err(|e| {
                 anyhow!(
                     crate::frontend::gettext("Profil ICC invalide '{}' : {e:?}")
-                        .replace("{}", path)
+                        .replace("{}", spec)
                         .replace("{e:?}", &format!("{e:?}"))
                 )
             })
@@ -243,6 +246,31 @@ mod tests {
     fn srgb_profile_is_accepted() {
         assert!(profile_from_spec("srgb", None).is_ok());
         assert!(profile_from_spec("display-p3", None).is_ok());
+        assert!(profile_from_spec("SRGB", None).is_ok());
+        assert!(profile_from_spec("Display-P3", None).is_ok());
+    }
+
+    #[test]
+    fn profile_path_keeps_its_case() {
+        // A path is not a keyword: lowercasing it would make a mixed-case file
+        // name impossible to open. Only the keyword test is case-insensitive.
+        let dir = std::env::temp_dir().join(format!("pointimg-icc-case-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("Profil_Mixte.ICC");
+        let bytes = ColorProfile::new_srgb().encode().unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let spec = path.to_str().unwrap().to_string();
+        assert!(
+            spec.chars().any(|c| c.is_ascii_uppercase()),
+            "le chemin doit contenir des majuscules : {spec}"
+        );
+        let result = profile_from_spec(&spec, None);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+        assert!(
+            result.is_ok(),
+            "chemin avec majuscules illisible : {result:?}"
+        );
     }
 
     #[test]

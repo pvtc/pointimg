@@ -158,6 +158,73 @@ fn halftone_without_mode_is_rejected() {
 }
 
 #[test]
+fn dominant_halftone_bounds_channel_count() {
+    // One full-resolution coverage map is allocated per dominant channel:
+    // `n` must stay within the same 2..=32 range as the GUI and the memory
+    // estimate, otherwise a preset can request an OOM.
+    for n in [1usize, 33, 1_000_000] {
+        let params = FilterParams {
+            algorithm: Algorithm::Halftone,
+            halftone: HalftoneMode::Dominant {
+                n,
+                base_angle_deg: 15.0,
+            },
+            ..FilterParams::default()
+        };
+        let err = filter::validate_params(64, 64, &params).unwrap_err();
+        assert!(
+            err.to_string().contains("halftone_dominant_n"),
+            "n={n} doit être refusé : {err}"
+        );
+    }
+    for n in [2usize, 32] {
+        let params = FilterParams {
+            algorithm: Algorithm::Halftone,
+            halftone: HalftoneMode::Dominant {
+                n,
+                base_angle_deg: 15.0,
+            },
+            ..FilterParams::default()
+        };
+        filter::validate_params(64, 64, &params).expect("n within 2..=32");
+    }
+}
+
+#[test]
+fn non_finite_halftone_angles_are_rejected() {
+    for angles in [
+        [f32::NAN, 75.0, 0.0, 45.0],
+        [15.0, f32::INFINITY, 0.0, 45.0],
+        [15.0, 75.0, f32::NEG_INFINITY, 45.0],
+        [15.0, 75.0, 0.0, f32::NAN],
+    ] {
+        let params = FilterParams {
+            algorithm: Algorithm::Halftone,
+            halftone: HalftoneMode::Cmyk { angles },
+            ..FilterParams::default()
+        };
+        let err = filter::validate_params(64, 64, &params).unwrap_err();
+        assert!(
+            err.to_string().contains("halftone_cmyk_angles"),
+            "{angles:?} doit être refusé : {err}"
+        );
+    }
+    let params = FilterParams {
+        algorithm: Algorithm::Halftone,
+        halftone: HalftoneMode::Dominant {
+            n: 3,
+            base_angle_deg: f32::NAN,
+        },
+        ..FilterParams::default()
+    };
+    let err = filter::validate_params(64, 64, &params).unwrap_err();
+    assert!(
+        err.to_string().contains("halftone_base_angle_deg"),
+        "l'angle de base doit être refusé : {err}"
+    );
+}
+
+#[test]
 fn iterative_algorithms_reject_excessive_point_counts() {
     let params = FilterParams {
         algorithm: Algorithm::Voronoi,

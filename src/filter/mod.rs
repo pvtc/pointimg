@@ -87,7 +87,7 @@ use algorithms::{
     dots_voronoi_progressive,
 };
 use halftone::{dots_halftone, dots_halftone_linear};
-use render::render;
+use render::{quantize_dots, render};
 
 use image::{DynamicImage, RgbImage};
 
@@ -258,6 +258,14 @@ fn apply_rgba_inner(src: &RgbImage, params: &FilterParams) -> Result<(image::Rgb
         validate_params(w, h, params)?;
         let cfg = params.halftone_config();
         let dots = dots_halftone(src, &cfg);
+        // The SVG path quantizes the ink colors when a palette is requested
+        // (see `svg::render_svg_from_dots`). Apply the very same helper here so
+        // raster and SVG agree — dithering stays a raster-only post-pass and
+        // is deliberately not part of this halftone path.
+        let dots = match params.palette_size {
+            Some(n_colors) => quantize_dots(&dots, n_colors.max(2)),
+            None => dots,
+        };
         let img = render_halftone(src, &dots, params);
         return Ok((img, dots));
     }
@@ -430,6 +438,53 @@ where
     )
 }
 
+/// RGBA variant of `apply_with_iteration_counts` for a CLI export with a
+/// transparent background: progress is announced, no preview is rendered.
+///
+/// This mirrors `apply_rgba` exactly (gamma re-encoding, palette and
+/// dithering included), unlike computing the dots on the sRGB side and
+/// rendering them afterwards, which would change the gamma and palette paths.
+pub fn apply_rgba_with_iterations<F>(
+    src: &RgbImage,
+    params: &FilterParams,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_iter: F,
+) -> Result<(image::RgbaImage, Vec<Dot>)>
+where
+    F: FnMut(usize, usize),
+{
+    if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
+        let result = apply_rgba(src, params)?;
+        on_iter(1, 1);
+        return Ok(result);
+    }
+    if params.gamma_correct {
+        let lin = gamma::srgb_to_linear_image(src);
+        let params_lin = linearized_clone(params);
+        let total = params.iterations.max(1);
+        let mut wrapped = |iter, _total, _preview: Option<&RgbImage>| on_iter(iter, total);
+        let (_, dots_lin) = apply_with_progress_inner(
+            &lin,
+            &params_lin,
+            cancel,
+            None,
+            Previews::None,
+            &mut wrapped,
+        )?;
+        let rgba_lin = render_rgba(&lin, &dots_lin, &params_lin);
+        Ok((
+            gamma::linear_to_srgba_image_rgb(&rgba_lin),
+            dots_to_srgb(&dots_lin),
+        ))
+    } else {
+        let total = params.iterations.max(1);
+        let mut wrapped = |iter, _total, _preview: Option<&RgbImage>| on_iter(iter, total);
+        let (_, dots) =
+            apply_with_progress_inner(src, params, cancel, None, Previews::None, &mut wrapped)?;
+        Ok((render_rgba(src, &dots, params), dots))
+    }
+}
+
 /// Variant of `apply_with_progress` using an already computed density map.
 pub fn apply_with_progress_cached<F>(
     src: &RgbImage,
@@ -523,6 +578,11 @@ pub fn apply_rgba(src: &RgbImage, params: &FilterParams) -> Result<(image::RgbaI
             let lin = gamma::srgb_to_linear_f32_image(src);
             let params_lin = linearized_clone(params);
             let dots = dots_halftone_linear(&lin, &params_lin.halftone_config());
+            // Same palette rule as the non-gamma raster path and the SVG path.
+            let dots = match params.palette_size {
+                Some(n_colors) => quantize_dots(&dots, n_colors.max(2)),
+                None => dots,
+            };
             let image = render_halftone(src, &dots, params);
             return Ok((image, dots));
         }
@@ -1058,6 +1118,55 @@ mod tests {
             assert!(
                 !point_in_regular_polygon(20.0, 0.0, 10.0, sides as usize),
                 "point loin doit être hors polygone à {sides} côtés"
+            );
+        }
+    }
+
+    #[test]
+    fn point_in_regular_polygon_follows_svg_vertices() {
+        // The SVG writer puts the first vertex at -π/2, then every 2π/n. The
+        // raster used to start at 0 (+x), which rotated the shape by half a
+        // sector (30° for the "Pastilles" n=6 preset). Check the two points
+        // whose classification flips for every n not divisible by 4.
+        fn inside_old_convention(px: f32, py: f32, r: f32, n: usize) -> bool {
+            let d = (px * px + py * py).sqrt();
+            if d > r {
+                return false;
+            }
+            if d == 0.0 {
+                return true;
+            }
+            let angle = py.atan2(px);
+            let sector = 2.0 * std::f32::consts::PI / n as f32;
+            let wrapped = ((angle % sector) + sector) % sector;
+            let apothem_angle = wrapped - sector / 2.0;
+            let apothem = r * (std::f32::consts::PI / n as f32).cos();
+            d <= apothem / apothem_angle.cos().abs()
+        }
+
+        for n in [3usize, 5, 6, 7] {
+            let r = 1.0f32;
+            // Just inside the first SVG vertex at (0, -r).
+            let svg_vertex = (0.0f32, -0.98f32 * r);
+            assert!(
+                point_in_regular_polygon(svg_vertex.0, svg_vertex.1, r, n),
+                "sommet SVG doit être dans le polygone raster (n={n})"
+            );
+            assert!(
+                !inside_old_convention(svg_vertex.0, svg_vertex.1, r, n),
+                "ce point était rejeté par l'ancienne convention (n={n})"
+            );
+
+            // The old vertex at angle 0 is now an edge direction: a point
+            // just inside it must be rejected by the raster.
+            let old_vertex = (0.98f32 * r, 0.0f32);
+            assert!(
+                !point_in_regular_polygon(old_vertex.0, old_vertex.1, r, n),
+                "ancien sommet doit être hors du polygone raster (n={n})"
+            );
+            assert!(
+                inside_old_convention(old_vertex.0, old_vertex.1, r, n),
+                "ce point était accepté par l'ancienne convention (n={n})"
             );
         }
     }
