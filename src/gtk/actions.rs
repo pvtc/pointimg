@@ -33,6 +33,9 @@ const FINALIZE_DELAY: Duration = Duration::from_millis(900);
 
 /// Called on every parameter change: schedules a recompute after a short
 /// delay (debounce). Does nothing if the image is not loaded yet.
+///
+/// Writers record the change with [`State::set_params`] or
+/// [`State::modify_params`] first, so invalidation does not wait for debounce.
 pub(crate) fn on_params_changed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     if state.borrow().updating {
         return;
@@ -44,6 +47,9 @@ pub(crate) fn on_params_changed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets
         id.remove();
     }
     state.borrow_mut().pending_commit = true;
+    // Disable exports during the debounce, not only when the worker starts.
+    preview::refresh_actions(state, widgets);
+    preview::update_status_labels(state, widgets);
     let timer_state = Rc::clone(state);
     let timer_widgets = Rc::clone(widgets);
     let id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
@@ -92,8 +98,9 @@ pub(crate) fn cancel_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) 
 }
 
 pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    let (src, params, density, cancel, generation, tx, full) = {
+    let (src, params, params_revision, density, cancel, generation, tx, full) = {
         let mut st = state.borrow_mut();
+        st.invalidate_result();
         let full = st.computes_full_resolution();
         let Some(src) = st.compute_source() else {
             return;
@@ -111,9 +118,6 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
         st.computing = true;
         st.user_cancelled = false;
         st.restart_pending = false;
-        if full {
-            st.result_is_final = false;
-        }
         st.compute_start = Some(Instant::now());
         st.status = if full {
             frontend::msg::computing()
@@ -124,6 +128,7 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
         (
             src,
             st.params.clone(),
+            st.params_revision,
             density,
             Arc::clone(&st.cancel),
             generation,
@@ -133,7 +138,18 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     };
     cancel.store(false, Ordering::SeqCst);
 
-    std::thread::spawn(move || run_worker(src, params, density, cancel, generation, tx, full));
+    std::thread::spawn(move || {
+        run_worker(
+            src,
+            params,
+            params_revision,
+            density,
+            cancel,
+            generation,
+            tx,
+            full,
+        )
+    });
 
     preview::refresh_actions(state, widgets);
     preview::update_status_labels(state, widgets);
@@ -424,7 +440,7 @@ pub(crate) fn undo(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
             st.future.push(current);
         }
         st.last_committed = Some(previous.clone());
-        st.params = previous;
+        st.set_params(previous);
     }
     sections::sync_widgets(state, widgets);
     sections::update_sections(widgets, &state.borrow().params);
@@ -445,7 +461,7 @@ pub(crate) fn redo(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
             st.history.push(current);
         }
         st.last_committed = Some(next.clone());
-        st.params = next;
+        st.set_params(next);
     }
     sections::sync_widgets(state, widgets);
     sections::update_sections(widgets, &state.borrow().params);
@@ -502,7 +518,7 @@ pub(crate) fn reset_params(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     }
     {
         let mut st = state.borrow_mut();
-        st.params = FilterParams::default();
+        st.set_params(FilterParams::default());
         st.pending_commit = false;
         commit_history(&mut st);
     }
@@ -535,7 +551,7 @@ pub(crate) fn reset_section(
     }
     {
         let mut st = state.borrow_mut();
-        st.params = defaults.clone();
+        st.set_params(defaults.clone());
         st.pending_commit = false;
         commit_history(&mut st);
     }
@@ -557,10 +573,9 @@ pub(crate) fn apply_preset(index: usize, state: &Rc<RefCell<State>>, widgets: &R
     let params = preset.params.clone();
     {
         let mut st = state.borrow_mut();
-        if st.params == params {
+        if !st.set_params(params) {
             return;
         }
-        st.params = params;
         st.pending_commit = false;
         commit_history(&mut st);
     }
@@ -588,7 +603,7 @@ pub(crate) fn apply_preset_params(
 ) {
     {
         let mut st = state.borrow_mut();
-        st.params = params;
+        st.set_params(params);
         st.pending_commit = false;
         commit_history(&mut st);
     }
@@ -605,7 +620,7 @@ pub(crate) fn vary_seed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     let seed = frontend::random_seed();
     {
         let mut st = state.borrow_mut();
-        st.params.rng_seed = Some(seed);
+        st.modify_params(|params| params.rng_seed = Some(seed));
         st.pending_commit = true;
     }
     sections::sync_widgets(state, widgets);
@@ -616,7 +631,7 @@ pub(crate) fn vary_seed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
 pub(crate) fn copy_to_clipboard(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     let (result, final_result) = {
         let st = state.borrow();
-        (st.result.clone(), st.result_is_final)
+        (st.result.clone(), st.can_export_result())
     };
     let Some(result) = result else {
         preview::notify(state, widgets, &frontend::msg::nothing_to_copy());
@@ -688,6 +703,7 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
         }
         Msg::Done {
             generation,
+            params_revision,
             image,
             dots,
             elapsed_ms,
@@ -698,25 +714,7 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
             }
             {
                 let mut st = state.borrow_mut();
-                st.result = Some(Arc::new(image));
-                st.last_dots = Some(dots);
-                st.computing = false;
-                st.compute_start = None;
-                st.result_is_final = full_resolution;
-                // A result from the worker captured before "Recalculer" can
-                // arrive while a full pass is armed (`restart_pending`). It
-                // is a preview, but it must not cancel the full pass: keep
-                // `final_pass` so `maybe_restart` starts it at full size.
-                if full_resolution {
-                    st.final_pass = false;
-                }
-                st.last_compute_ms = Some(elapsed_ms);
-                st.result_revision += 1;
-                st.status = if full_resolution {
-                    frontend::gettext("Calcul terminé.").to_string()
-                } else {
-                    frontend::gettext("Aperçu calculé — finalisation en cours…").to_string()
-                };
+                st.accept_result(image, dots, params_revision, elapsed_ms, full_resolution);
                 if st.pending_commit {
                     commit_history(&mut st);
                     st.pending_commit = false;
@@ -853,9 +851,11 @@ fn maybe_restart(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
 }
 
 /// Body of the compute thread.
+#[allow(clippy::too_many_arguments)]
 fn run_worker(
     src: Arc<RgbImage>,
     params: FilterParams,
+    params_revision: u64,
     density: Option<Arc<Vec<f32>>>,
     cancel: Arc<AtomicBool>,
     generation: u64,
@@ -877,6 +877,7 @@ fn run_worker(
                 } else {
                     Msg::Done {
                         generation,
+                        params_revision,
                         image,
                         dots,
                         elapsed_ms: elapsed(),
@@ -928,6 +929,7 @@ fn run_worker(
         Ok((dst, dots)) => {
             let _ = tx.send_blocking(Msg::Done {
                 generation,
+                params_revision,
                 image: frontend::rgb_to_rgba_opaque(&dst),
                 dots,
                 elapsed_ms: elapsed(),

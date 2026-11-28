@@ -217,7 +217,7 @@ impl App {
         if let Some(start) = self.compute_start.take() {
             let ms = start.elapsed().as_millis() as u64;
             self.last_compute_ms = Some(ms);
-            let final_result = self.result_is_final.load(Ordering::Acquire);
+            let final_result = self.has_final_result();
             if !self.user_cancelled {
                 self.status = if final_result {
                     frontend::gettext("Calcul terminé en {}.").replace("{}", &format_duration(ms))
@@ -265,12 +265,14 @@ impl App {
 
     /// Is the displayed result usable (full resolution, up to date)?
     pub(crate) fn has_final_result(&self) -> bool {
-        self.result_is_final.load(Ordering::Acquire) && self.has_any_result()
+        self.result_is_final.load(Ordering::Acquire)
+            && self.result_matches_current_params()
+            && self.has_any_result()
     }
 
     /// The displayed result no longer matches the current settings.
     pub(crate) fn result_is_stale(&self) -> bool {
-        (!self.result_is_final.load(Ordering::Acquire) && self.has_any_result())
+        (!self.has_final_result() && self.has_any_result())
             || self.computing.load(Ordering::Relaxed)
     }
 

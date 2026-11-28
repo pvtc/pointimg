@@ -222,10 +222,24 @@ pub(crate) fn compute_dots_kmeans(
     params: &FilterParams,
     cancel: &AtomicBool,
 ) -> Result<Vec<Dot>> {
+    compute_dots_kmeans_with_iterations(src, density, params, cancel, &mut |_, _| {})
+}
+
+/// K-means dots with progress callbacks but no raster render.
+pub(crate) fn compute_dots_kmeans_with_iterations(
+    src: &RgbImage,
+    density: &[f32],
+    params: &FilterParams,
+    cancel: &AtomicBool,
+    on_iter: &mut impl FnMut(usize, usize),
+) -> Result<Vec<Dot>> {
     let (width, height) = src.dimensions();
     let img_min = width.min(height) as f32;
+    let iters = params.iterations;
 
-    let centers = run_kmeans(src, density, params, cancel, |_, _| {})?;
+    let centers = run_kmeans(src, density, params, cancel, |iter, _| {
+        on_iter(iter + 1, iters);
+    })?;
     Ok(dots_from_kmeans_centers(
         &centers, density, width, height, img_min, params,
     ))

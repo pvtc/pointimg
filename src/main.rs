@@ -7,7 +7,7 @@ use pointimg::filter::{
 };
 use pointimg::frontend;
 use rayon::prelude::*;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -408,21 +408,53 @@ fn load_cli_preset(path: &std::path::Path) -> Result<FilterParams> {
     })
 }
 
+fn is_explicit_output_profile(spec: &str) -> bool {
+    !spec.eq_ignore_ascii_case("srgb") && !spec.eq_ignore_ascii_case("auto")
+}
+
 /// Refuses an explicit output profile for an SVG export before any ICC file is
 /// read (`display-p3` used to fail with "Impossible de lire le profil ICC", and
 /// `srgb` was silently ignored).
 fn check_svg_output_profile(args: &Args) -> Result<()> {
-    if args.svg
-        && !matches!(
-            args.output_profile.to_ascii_lowercase().as_str(),
-            "srgb" | "auto"
-        )
-    {
+    if args.svg && is_explicit_output_profile(&args.output_profile) {
         anyhow::bail!(frontend::gettext(
             "--output-profile ne s'applique pas à l'export SVG"
         ));
     }
     Ok(())
+}
+
+/// Whether the current CLI encoder can embed an ICC profile in this format.
+fn output_format_supports_icc(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "tif" | "tiff")
+    )
+}
+
+/// Rejects an explicit ICC profile for a raster format that cannot embed it.
+/// This must run before `output_profile_from_spec`, which reads the profile:
+/// BMP/GIF/AVIF must report the format error even when the path is invalid.
+fn check_image_output_profile(args: &Args, output: &Path) -> Result<()> {
+    if !is_explicit_output_profile(&args.output_profile) || output_format_supports_icc(output) {
+        return Ok(());
+    }
+    let extension = output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "inconnu".to_string());
+    anyhow::bail!(
+        "{}",
+        frontend::gettext(
+            "Le profil ICC de --output-profile ne peut pas être intégré au format '{}' ({})"
+        )
+        .replace("{}", &extension.to_ascii_uppercase())
+        .replace("{}", &output.display().to_string())
+    );
 }
 
 /// Validates `--jobs` before a thread pool is built (`999999` used to hang).
@@ -457,12 +489,73 @@ fn batch_output_paths(args: &Args, inputs: &[PathBuf], default_output: bool) -> 
         .collect()
 }
 
-/// Refuses two batch entries writing to the same output (e.g. `x.jpg` and
-/// `x.png` with `-o {stem}.png` used to overwrite the first render silently).
+/// Makes a path absolute and removes `.`/`..` without requiring it to exist.
+fn normalize_absolute_path(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    Ok(normalized)
+}
+
+/// Identity used by all pre-write collision checks. Existing paths resolve
+/// symlinks through `canonicalize`; a future output resolves its existing
+/// parent, or lexically normalizes the absolute parent when it does not exist.
+fn normalized_path_identity(path: &Path) -> std::io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            let parent = match parent.canonicalize() {
+                Ok(parent) => parent,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    normalize_absolute_path(parent)?
+                }
+                Err(error) => return Err(error),
+            };
+            let file_name = path.file_name().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    frontend::gettext("chemin sans nom de fichier"),
+                )
+            })?;
+            Ok(parent.join(file_name))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn collision_path_identity(path: &Path) -> Result<PathBuf> {
+    normalized_path_identity(path).with_context(|| {
+        frontend::gettext("Impossible de normaliser le chemin '{}'")
+            .replace("{}", &path.display().to_string())
+    })
+}
+
+/// Refuses outputs that collide with each other or with any input (e.g.
+/// `x.jpg` and `x.png` with `-o {stem}.png`, or a batch index landing on an
+/// existing source). All paths are compared through the same identity.
 fn check_output_collisions(inputs: &[PathBuf], outputs: &[PathBuf]) -> Result<()> {
-    let mut seen = std::collections::HashMap::new();
+    let mut input_paths = std::collections::HashMap::new();
+    for (i, input) in inputs.iter().enumerate() {
+        input_paths.insert(collision_path_identity(input)?, i);
+    }
+
+    let mut output_paths = std::collections::HashMap::new();
     for (i, output) in outputs.iter().enumerate() {
-        if let Some(previous) = seen.insert(output, i) {
+        let identity = collision_path_identity(output)?;
+        if let Some(previous) = output_paths.insert(identity.clone(), i) {
             anyhow::bail!(
                 "{}",
                 frontend::gettext("sorties en collision vers '{}' : '{}' et '{}'")
@@ -471,7 +564,57 @@ fn check_output_collisions(inputs: &[PathBuf], outputs: &[PathBuf]) -> Result<()
                     .replacen("{}", &inputs[i].display().to_string(), 1)
             );
         }
+        if let Some(previous) = input_paths.get(&identity) {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("collision : la sortie '{}' écraserait l'entrée '{}'")
+                    .replacen("{}", &output.display().to_string(), 1)
+                    .replacen("{}", &inputs[*previous].display().to_string(), 1)
+            );
+        }
     }
+    Ok(())
+}
+
+/// A preset is output data too: saving it over a source or a planned render
+/// would destroy that file before the pipeline has a chance to run.
+fn check_preset_collisions(preset: &Path, inputs: &[PathBuf], outputs: &[PathBuf]) -> Result<()> {
+    let identity = collision_path_identity(preset)?;
+    for input in inputs {
+        if collision_path_identity(input)? == identity {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("collision : le preset '{}' écraserait l'entrée '{}'")
+                    .replacen("{}", &preset.display().to_string(), 1)
+                    .replacen("{}", &input.display().to_string(), 1)
+            );
+        }
+    }
+    for output in outputs {
+        if collision_path_identity(output)? == identity {
+            anyhow::bail!(
+                "{}",
+                frontend::gettext("collision : le preset '{}' écraserait la sortie '{}'")
+                    .replacen("{}", &preset.display().to_string(), 1)
+                    .replacen("{}", &output.display().to_string(), 1)
+            );
+        }
+    }
+    Ok(())
+}
+
+fn save_cli_preset(path: &Path, params: &FilterParams) -> Result<()> {
+    // The shared helper serializes and writes atomically (a plain
+    // `std::fs::write` could leave a truncated preset on failure).
+    frontend::save_preset(path, params)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| {
+            frontend::gettext("Impossible d'écrire '{}'").replace("{}", &path.display().to_string())
+        })?;
+    println!(
+        "{}",
+        frontend::gettext("Preset sauvegardé : {}").replace("{}", &path.display().to_string())
+    );
     Ok(())
 }
 
@@ -507,7 +650,6 @@ fn main() -> Result<()> {
     let mut params = args.to_filter_params()?;
 
     // TOML preset: loaded from a file, overrides the flags.
-    // Saved to a file (early exit after writing).
     if let Some(ref preset_path) = args.preset {
         params = load_cli_preset(preset_path)?;
         log::info!(
@@ -516,25 +658,15 @@ fn main() -> Result<()> {
                 .replace("{}", &preset_path.display().to_string())
         );
     }
-    if let Some(ref save_path) = args.save_preset {
-        // The shared helper serializes and writes atomically (a plain
-        // `std::fs::write` could leave a truncated preset on failure).
-        frontend::save_preset(save_path, &params)
-            .map_err(anyhow::Error::msg)
-            .with_context(|| {
-                frontend::gettext("Impossible d'écrire '{}'")
-                    .replace("{}", &save_path.display().to_string())
-            })?;
-        println!(
-            "{}",
-            frontend::gettext("Preset sauvegardé : {}")
-                .replace("{}", &save_path.display().to_string())
-        );
-        // If --save-preset is given without --input, exit after the write
-        // (no pipeline to run).
-        if args.input.is_none() {
-            return Ok(());
-        }
+
+    // Without an input there is no pipeline to validate: keep the direct
+    // preset-only save. With an input, writing is deferred until every
+    // preflight check below has succeeded.
+    if args.input.is_none()
+        && let Some(save_path) = args.save_preset.as_deref()
+    {
+        save_cli_preset(save_path, &params)?;
+        return Ok(());
     }
 
     // SVG is a raster-free export: dithering is not reproduced there. Warn
@@ -589,6 +721,17 @@ fn main() -> Result<()> {
     // file before any render has been written.
     let outputs = batch_output_paths(&args, &inputs, default_output);
     check_output_collisions(&inputs, &outputs)?;
+    for output in &outputs {
+        check_image_output_profile(&args, output)?;
+    }
+
+    // Preset writes are deliberately last in the preflight: invalid inputs,
+    // preview syntax, output profiles or path collisions must leave both the
+    // preset destination and every source untouched.
+    if let Some(save_path) = args.save_preset.as_deref() {
+        check_preset_collisions(save_path, &inputs, &outputs)?;
+        save_cli_preset(save_path, &params)?;
+    }
 
     let parallel = args.jobs != 1 && total > 1;
     if parallel {
@@ -853,6 +996,11 @@ fn process_one(
     preview_size: Option<(u32, u32)>,
     iter_progress: bool,
 ) -> Result<()> {
+    // Keep direct calls safe too: format/profile errors must precede decoding,
+    // color conversion and rendering, not merely the final encoder call.
+    check_svg_output_profile(args)?;
+    check_image_output_profile(args, output)?;
+
     // Decode once: `decode_to_srgb` applies the limits and resizes oversized
     // inputs before any f32 work, so a separate `into_dimensions()` pass only
     // reopened the file (TOCTOU) without protecting anything.
@@ -885,9 +1033,8 @@ fn process_one(
     };
 
     let rgb = filter::flatten_to_rgb(&src, params.bg_color);
-    // Check the specification itself before reading an ICC file: `display-p3`
-    // is an *input* keyword, and `srgb` must be ignored (not rejected) in SVG.
-    check_svg_output_profile(args)?;
+    // The output format was checked before decoding, so an explicit profile
+    // can now be read without masking a format error with an ICC read error.
     let output_profile = pointimg::color::output_profile_from_spec(&args.output_profile)?;
     log::info!(
         "{}",
@@ -909,11 +1056,15 @@ fn process_one(
     };
 
     if args.svg {
-        // `apply_with_iteration_counts`: the image is never looked at here, and
-        // rendering it at every iteration was the dominant cost of the run.
-        let (_, dots) =
-            filter::apply_with_iteration_counts(&rgb, params, &never_cancel, &mut report_iteration)
-                .with_context(|| frontend::gettext("Erreur lors du calcul du filtre"))?;
+        // SVG needs only the dots: do not render an RGB image that would be
+        // discarded immediately.
+        let dots = filter::compute_dots_with_iteration_counts(
+            &rgb,
+            params,
+            &never_cancel,
+            &mut report_iteration,
+        )
+        .with_context(|| frontend::gettext("Erreur lors du calcul du filtre"))?;
         if show_progress {
             eprintln!();
         }

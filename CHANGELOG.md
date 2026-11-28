@@ -117,6 +117,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CLI file destruction**: `--save-preset` now waits for every preflight check
+  and cannot overwrite an input or output. Batch mode also rejects any output
+  that would overwrite any input, comparing normalized paths before rendering.
+- **Stale GUI exports**: egui and GTK now associate every result with a parameter
+  revision. A setting change immediately invalidates the render, cached SVG dots
+  and export-size measurements; a late worker can no longer reopen the export
+  window.
+- **Rendering and algorithms**: gamma-corrected CMYK halftone encodes its linear
+  composite back to sRGB; Riemersma accumulates pending errors instead of
+  overwriting them; palettes keep all available colors when no reduction is
+  needed; duplicate Voronoi seeds retain a visible dot.
+- **Halftone and neighbours**: very low screen frequencies no longer overflow or
+  loop outside the image, and a kd-tree replaces the quadratic neighbour search
+  for vertically aligned seeds.
+- **Exports and robustness**: GIF is now encoded by the GUIs, explicit ICC output
+  profiles are rejected for BMP/GIF/AVIF before conversion, Windows replacement
+  no longer unlinks the destination before renaming, and RGBA/SVG paths no longer
+  render an RGB image only to discard it.
 - **"density map invalide" in the GUIs**: GTK labelled a density map computed
   on a full-resolution final pass with the preview scale, so the next compute
   could reuse a map of the wrong size. The scale is now computed by a single

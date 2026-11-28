@@ -154,7 +154,8 @@ Les profils ICC embarqués sont lus par le décodeur `image` puis transformés v
 sRGB avec `moxcms` avant la composition alpha et le pipeline du filtre. Le CLI
 accepte aussi `--input-profile srgb`, `--input-profile display-p3` ou un chemin
  vers un fichier `.icc`. Le CLI peut convertir et embarquer un profil ICC de
- sortie via `--output-profile chemin.icc`; sRGB reste le défaut.
+ sortie via `--output-profile chemin.icc`; sRGB reste le défaut. Un profil explicite
+ est refusé en BMP/GIF/AVIF, car l'encodeur actuel ne peut pas l'embarquer.
 
 La correction gamma conserve le pipeline RGB8 pour Grid, K-means, Voronoi et
 Quadtree, car la simplification en points limite l'intérêt d'une précision plus
@@ -263,16 +264,18 @@ exactement à l'image rendue, ce qui élimine le double-calcul et garantit la co
 PNG/SVG. Pour Voronoï et K-means, la dernière itération de la boucle progressive
 retourne directement ses dots sans re-rendre l'image (élimination du double rendu).
 
-**Chemin SVG-only (`compute_dots`)** : quand seuls les dots sont nécessaires (export SVG
-sans PNG), la fonction `compute_dots()` calcule les dots sans rendre l'image PNG.
-En interne, elle dispatche vers `compute_dots_voronoi()` ou `compute_dots_kmeans()`
-qui exécutent les itérations Lloyd/K-means et retournent les dots directement.
+**Chemin sans rendu (`compute_dots_with_iteration_counts`)** : les exports SVG
+et RGBA ont besoin des dots, mais pas d'une image RGB intermédiaire. Cette entrée
+annonce la progression et retourne directement les dots pour chaque algorithme.
+Le CLI SVG l'emprunte ; `apply_with_iteration_counts` et
+`apply_rgba_with_iterations` n'effectuent ensuite qu'un seul rendu, sans buffer
+RGB jeté.
 
 ```
-compute_dots()
-  ├─ Grid / Quadtree  → apply_with_progress() (rendu classique, dots extraits)
-  ├─ Voronoi          → compute_dots_voronoi() (itérations Lloyd sans rendu PNG)
-  └─ Kmeans           → compute_dots_kmeans()  (itérations K-means sans rendu PNG)
+compute_dots_with_iteration_counts()
+  ├─ Grid / Quadtree  → dots_grid() / dots_quadtree()
+  ├─ Voronoi          → compute_dots_voronoi_with_iterations()
+  └─ Kmeans           → compute_dots_kmeans_with_iterations()
 ```
 
 ---

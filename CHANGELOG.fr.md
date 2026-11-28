@@ -125,6 +125,25 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Corrigé
 
+- **Destruction de fichiers par le CLI** : `--save-preset` attend désormais tous
+  les précontrôles et ne peut plus écraser une entrée ou une sortie. Le batch
+  refuse aussi toute sortie qui écraserait n'importe quelle entrée, avec chemins
+  normalisés avant le premier rendu.
+- **Exports obsolètes dans egui et GTK** : chaque résultat est associé à une
+  révision des paramètres. Un changement invalide immédiatement le rendu, les
+  points SVG et les mesures d'export ; un worker tardif ne peut plus rouvrir la
+  fenêtre d'export.
+- **Rendus et algorithmes** : le halftone CMJN gamma réencode son composite
+  linéaire en sRGB ; Riemersma accumule au lieu d'écraser les erreurs en attente ;
+  la palette conserve les couleurs disponibles quand aucune réduction n'est
+  nécessaire ; les graines Voronoi dupliquées gardent un point visible.
+- **Halftone et voisinage** : une fréquence très basse ne provoque plus d'overflow
+  ni de boucles hors image, et un kd-tree remplace la recherche quadratique des
+  voisins alignés verticalement.
+- **Exports et robustesse** : GIF est réellement encodable dans les GUI, un profil
+  ICC explicite est refusé pour BMP/GIF/AVIF avant toute conversion, le
+  remplacement Windows ne supprime plus la cible avant renommage, et les chemins
+  RGBA/SVG ne rendent plus une image RGB destinée à être jetée.
 - **« density map invalide » dans les interfaces** : GTK étiquetait avec
   l'échelle de l'aperçu une carte de densité calculée sur l'image pleine
   résolution d'un passage final ; le calcul suivant pouvait donc réutiliser

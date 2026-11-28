@@ -258,11 +258,16 @@ impl FilterParams {
                         .replace("{}", &e.to_string())
                 )
             })?;
-            return Ok(document.params);
+            let params = document.params;
+            validate_params(1, 1, &params)?;
+            return Ok(params);
         }
 
-        // Flat presets, without the `document` wrapper, stay readable.
-        toml::from_str(s).map_err(|e| anyhow!("preset TOML invalide : {e}"))
+        // Flat presets, without the `document` wrapper, stay readable. They
+        // obey the same parameter constraints as newly created presets.
+        let params: Self = toml::from_str(s).map_err(|e| anyhow!("preset TOML invalide : {e}"))?;
+        validate_params(1, 1, &params)?;
+        Ok(params)
     }
 }
 
@@ -626,5 +631,52 @@ mod tests {
         let text = preset_with_dithering("");
         let params = FilterParams::from_toml_str(&text).expect("preset sans dithering");
         assert_eq!(params.dithering, Dithering::Off);
+    }
+
+    /// The same parameters in the current nested layout and the legacy flat
+    /// layout, without going through the validating serializer.
+    fn preset_layouts(params: &FilterParams) -> [String; 2] {
+        [
+            toml::to_string_pretty(&PresetDocument {
+                preset_version: PRESET_FORMAT_VERSION,
+                params: params.clone(),
+            })
+            .unwrap(),
+            toml::to_string_pretty(params).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn valid_flat_presets_remain_readable() {
+        let params = FilterParams::default();
+        let text = toml::to_string_pretty(&params).unwrap();
+        assert_eq!(FilterParams::from_toml_str(&text).unwrap(), params);
+    }
+
+    #[test]
+    fn nested_and_flat_presets_reject_a_zero_minimum_radius() {
+        let params = FilterParams {
+            min_radius_ratio: 0.0,
+            ..FilterParams::default()
+        };
+        for text in preset_layouts(&params) {
+            let error = FilterParams::from_toml_str(&text).expect_err("rayon nul accepté");
+            assert!(error.to_string().contains("min_radius_ratio"), "{error}");
+        }
+    }
+
+    #[test]
+    fn nested_and_flat_presets_reject_an_invalid_palette() {
+        for size in [1usize, 257] {
+            let params = FilterParams {
+                palette_size: Some(size),
+                ..FilterParams::default()
+            };
+            for text in preset_layouts(&params) {
+                let error = FilterParams::from_toml_str(&text)
+                    .expect_err(&format!("palette_size={size} accepté"));
+                assert!(error.to_string().contains("palette_size"), "{error}");
+            }
+        }
     }
 }

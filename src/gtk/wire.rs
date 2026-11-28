@@ -393,7 +393,9 @@ fn on_value(
             return;
         }
         let before = state.borrow().params.clone();
-        apply(&mut state.borrow_mut().params, adjustment.value());
+        state
+            .borrow_mut()
+            .modify_params(|params| apply(params, adjustment.value()));
         commit_value_change(&state, &widgets, before, after, false);
     });
 }
@@ -414,7 +416,9 @@ fn on_slider(
             return;
         }
         let before = state.borrow().params.clone();
-        apply(&mut state.borrow_mut().params, spec.value(scale.value()));
+        state
+            .borrow_mut()
+            .modify_params(|params| apply(params, spec.value(scale.value())));
         commit_value_change(&state, &widgets, before, after, true);
     });
 }
@@ -462,7 +466,9 @@ fn on_switch(
         if state.borrow().updating {
             return;
         }
-        apply(&mut state.borrow_mut().params, row.is_active());
+        state
+            .borrow_mut()
+            .modify_params(|params| apply(params, row.is_active()));
         sections::update_sections(&widgets, &state.borrow().params);
         files::mark_preset_custom(&state, &widgets);
         files::update_preset_row(&state, &widgets);
@@ -647,14 +653,16 @@ fn wire_algorithm(state: &St, widgets: &Wi) {
             }
             {
                 let mut st = s.borrow_mut();
-                st.params.algorithm = sections::algorithm_from_index(row.selected());
-                if st.params.algorithm == Algorithm::Halftone
-                    && st.params.halftone == HalftoneMode::Off
-                {
-                    st.params.halftone = HalftoneMode::Cmyk {
-                        angles: [15.0, 75.0, 0.0, 45.0],
-                    };
-                }
+                st.modify_params(|params| {
+                    params.algorithm = sections::algorithm_from_index(row.selected());
+                    if params.algorithm == Algorithm::Halftone
+                        && params.halftone == HalftoneMode::Off
+                    {
+                        params.halftone = HalftoneMode::Cmyk {
+                            angles: [15.0, 75.0, 0.0, 45.0],
+                        };
+                    }
+                });
             }
             sections::sync_widgets(&s, &w);
             sections::update_sections(&w, &s.borrow().params);
@@ -814,16 +822,18 @@ fn wire_halftone(state: &St, widgets: &Wi) {
                 if s.borrow().updating {
                     return;
                 }
-                s.borrow_mut().params.halftone = if row.selected() == 1 {
-                    HalftoneMode::Dominant {
-                        n: 5,
-                        base_angle_deg: 15.0,
-                    }
-                } else {
-                    HalftoneMode::Cmyk {
-                        angles: [15.0, 75.0, 0.0, 45.0],
-                    }
-                };
+                s.borrow_mut().modify_params(|params| {
+                    params.halftone = if row.selected() == 1 {
+                        HalftoneMode::Dominant {
+                            n: 5,
+                            base_angle_deg: 15.0,
+                        }
+                    } else {
+                        HalftoneMode::Cmyk {
+                            angles: [15.0, 75.0, 0.0, 45.0],
+                        }
+                    };
+                });
                 sections::sync_widgets(&s, &w);
                 sections::update_sections(&w, &s.borrow().params);
                 files::mark_preset_custom(&s, &w);
@@ -861,11 +871,13 @@ fn wire_halftone(state: &St, widgets: &Wi) {
                 if s.borrow().updating {
                     return;
                 }
-                s.borrow_mut().params.screening = if row.selected() == 1 {
-                    Screening::Fm
-                } else {
-                    Screening::Am
-                };
+                s.borrow_mut().modify_params(|params| {
+                    params.screening = if row.selected() == 1 {
+                        Screening::Fm
+                    } else {
+                        Screening::Am
+                    };
+                });
                 // The seed only drives FM blue noise: refresh its sensitivity
                 // as soon as the screening changes.
                 crate::sections::update_sections(&w, &s.borrow().params);
@@ -927,22 +939,24 @@ fn wire_shape(state: &St, widgets: &Wi) {
             }
             {
                 let mut st = s.borrow_mut();
-                st.params.dot_shape = match row.selected() {
-                    0 => DotShape::Circle,
-                    1 => DotShape::Square,
-                    2 => match st.params.dot_shape {
-                        DotShape::Ellipse { .. } => st.params.dot_shape,
-                        _ => DotShape::Ellipse {
-                            aspect: 1.5,
-                            angle_deg: 0.0,
+                st.modify_params(|params| {
+                    params.dot_shape = match row.selected() {
+                        0 => DotShape::Circle,
+                        1 => DotShape::Square,
+                        2 => match params.dot_shape {
+                            DotShape::Ellipse { .. } => params.dot_shape,
+                            _ => DotShape::Ellipse {
+                                aspect: 1.5,
+                                angle_deg: 0.0,
+                            },
                         },
-                    },
-                    3 => match st.params.dot_shape {
-                        DotShape::RegularPolygon { .. } => st.params.dot_shape,
-                        _ => DotShape::RegularPolygon { sides: 6 },
-                    },
-                    _ => DotShape::Circle,
-                };
+                        3 => match params.dot_shape {
+                            DotShape::RegularPolygon { .. } => params.dot_shape,
+                            _ => DotShape::RegularPolygon { sides: 6 },
+                        },
+                        _ => DotShape::Circle,
+                    };
+                });
             }
             sections::sync_widgets(&s, &w);
             sections::update_sections(&w, &s.borrow().params);
@@ -1003,7 +1017,8 @@ fn wire_shape(state: &St, widgets: &Wi) {
                 return;
             }
             let mode = sections::dithering_from_index(row.selected());
-            s.borrow_mut().params.dithering = mode;
+            s.borrow_mut()
+                .modify_params(|params| params.dithering = mode);
             sections::sync_dithering_note(mode, &w);
             files::mark_preset_custom(&s, &w);
             files::update_preset_row(&s, &w);
@@ -1024,12 +1039,14 @@ fn wire_render(state: &St, widgets: &Wi) {
             let rgba = b.rgba();
             {
                 let mut st = s.borrow_mut();
-                st.params.bg_color = [
-                    (rgba.red() * 255.0).round() as u8,
-                    (rgba.green() * 255.0).round() as u8,
-                    (rgba.blue() * 255.0).round() as u8,
-                ];
-                st.params.transparent = false;
+                st.modify_params(|params| {
+                    params.bg_color = [
+                        (rgba.red() * 255.0).round() as u8,
+                        (rgba.green() * 255.0).round() as u8,
+                        (rgba.blue() * 255.0).round() as u8,
+                    ];
+                    params.transparent = false;
+                });
                 st.updating = true;
             }
             // GTK setters emit synchronous signals: the borrow is released
@@ -1056,7 +1073,8 @@ fn wire_render(state: &St, widgets: &Wi) {
             if s.borrow().updating {
                 return;
             }
-            s.borrow_mut().params.rng_seed = Some(spin.value().max(0.0) as u64);
+            s.borrow_mut()
+                .modify_params(|params| params.rng_seed = Some(spin.value().max(0.0) as u64));
             files::mark_preset_custom(&s, &w);
             actions::on_params_changed(&s, &w);
         });

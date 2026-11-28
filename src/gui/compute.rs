@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use image::RgbImage;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use pointimg::frontend;
 struct ComputeChannels {
     result: Arc<Mutex<Option<Arc<image::RgbaImage>>>>,
     result_revision: Arc<std::sync::atomic::AtomicU64>,
+    result_params_revision: Arc<AtomicU64>,
     last_dots: Arc<Mutex<Option<Vec<filter::Dot>>>>,
     progress: Arc<Mutex<(usize, usize)>>,
     computing: Arc<std::sync::atomic::AtomicBool>,
@@ -32,6 +33,7 @@ impl App {
         // Any request for a new compute supersedes a pending "Stop": only the
         // explicit cancellation path (`cancel_compute`) keeps the flag set.
         self.user_cancelled = false;
+        self.invalidate_result();
         if self.computing.load(Ordering::Acquire) {
             self.cancel.store(true, Ordering::Release);
             return;
@@ -40,11 +42,9 @@ impl App {
         let Some(src) = self.compute_source() else {
             return;
         };
-        *self.last_dots.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        if !full_resolution {
-            self.result_is_final.store(false, Ordering::Release);
-        }
         let params = self.params.clone();
+        let params_revision = Arc::clone(&self.params_revision);
+        let expected_params_revision = params_revision.load(Ordering::Acquire);
         // The density map is only reusable by a compute of the same resolution.
         // Like GTK, the final pass uses the full-resolution scale (1.0).
         let scale = frontend::compute_scale(self.final_pass, self.quality);
@@ -59,6 +59,7 @@ impl App {
         let channels = ComputeChannels {
             result: Arc::clone(&self.result),
             result_revision: Arc::clone(&self.result_revision),
+            result_params_revision: Arc::clone(&self.result_params_revision),
             last_dots: Arc::clone(&self.last_dots),
             progress: Arc::clone(&self.progress),
             computing: Arc::clone(&self.computing),
@@ -86,6 +87,8 @@ impl App {
                 density_data,
                 compute_generation,
                 generation,
+                params_revision,
+                expected_params_revision,
                 full_resolution,
                 ctx,
             );
@@ -133,6 +136,8 @@ fn run_compute_worker(
     density_data: Arc<Mutex<Option<Arc<Vec<f32>>>>>,
     compute_generation: Arc<std::sync::atomic::AtomicU64>,
     generation: u64,
+    params_revision: Arc<AtomicU64>,
+    expected_params_revision: u64,
     full_resolution: bool,
     ctx: egui::Context,
 ) {
@@ -142,6 +147,7 @@ fn run_compute_worker(
     let ComputeChannels {
         result,
         result_revision,
+        result_params_revision,
         last_dots,
         progress,
         computing,
@@ -176,11 +182,13 @@ fn run_compute_worker(
                 // when the user just pressed Stop.
                 if generation_is_current(&compute_generation, generation)
                     && !cancel.load(Ordering::Relaxed)
+                    && params_revision.load(Ordering::Acquire) == expected_params_revision
                 {
                     // Publish at least once so that the GUI sees a preview.
                     *progress.lock().unwrap_or_else(|e| e.into_inner()) = (1, 1);
                     *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(dst_rgba));
                     result_revision.fetch_add(1, Ordering::Release);
+                    result_params_revision.store(expected_params_revision, Ordering::Release);
                     *last_dots.lock().unwrap_or_else(|e| e.into_inner()) = Some(dots);
                     result_is_final.store(full_resolution, Ordering::Release);
                 }
@@ -259,10 +267,13 @@ fn run_compute_worker(
     };
     match res {
         Ok((dst, dots)) => {
-            if generation_is_current(&compute_generation, generation) {
+            if generation_is_current(&compute_generation, generation)
+                && params_revision.load(Ordering::Acquire) == expected_params_revision
+            {
                 *result.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some(Arc::new(rgb_to_rgba_opaque(&dst)));
                 result_revision.fetch_add(1, Ordering::Release);
+                result_params_revision.store(expected_params_revision, Ordering::Release);
                 *progress.lock().unwrap_or_else(|e| e.into_inner()) = (iters, iters);
                 *last_dots.lock().unwrap_or_else(|e| e.into_inner()) = Some(dots);
                 result_is_final.store(full_resolution, Ordering::Release);

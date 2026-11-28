@@ -370,6 +370,14 @@ fn unique_dot_colors(dots: &[Dot]) -> (Vec<[u8; 3]>, Vec<usize>) {
 
 /// Palette centers in u8 (useful for Floyd-Steinberg dithering).
 pub(crate) fn quantize_palette_centers(dots: &[Dot], n: usize) -> Vec<[u8; 3]> {
+    if n == 0 || dots.is_empty() {
+        return Vec::new();
+    }
+    if n >= dots.len() {
+        // K-means has nothing to reduce in this case. Keep every available
+        // color, in order of appearance, so dithering is not silently disabled.
+        return unique_dot_colors(dots).0;
+    }
     compute_centers(dots, n)
         .iter()
         .map(|c| [c[0] as u8, c[1] as u8, c[2] as u8])
@@ -664,28 +672,27 @@ fn draw_dot_halftone(
         DotShape::Ellipse { aspect, .. } => {
             let a_axis = r_f;
             let b_axis = (r_f / aspect.max(0.01)).max(1.0);
-            (a_axis.max(b_axis).ceil() as i32) + 1
+            (a_axis.max(b_axis).ceil() as i32).saturating_add(1)
         }
-        _ => (r_f.ceil() as i32) + 1,
+        _ => (r_f.ceil() as i32).saturating_add(1),
     };
     let b = bbox as f32;
 
-    let px_min = (cx_f - b).ceil() as i32;
-    let px_max = (cx_f + b).floor() as i32;
-    let py_min = (cy_f - b).ceil() as i32;
-    let py_max = (cy_f + b).floor() as i32;
+    // Clip before iterating: a low screen frequency can produce a dot much
+    // larger than the canvas, but only on-image pixels may be sampled.
+    let px_min = ((cx_f - b).ceil() as i32).max(0);
+    let px_max = ((cx_f + b).floor() as i32).min(iw as i32 - 1);
+    let py_min = ((cy_f - b).ceil() as i32).max(0);
+    let py_max = ((cy_f + b).floor() as i32).min(ih as i32 - 1);
+    if px_min > px_max || py_min > py_max {
+        return;
+    }
 
     match shape {
         DotShape::Circle => {
             let r2 = r_f * r_f;
             for py in py_min..=py_max {
-                if py < 0 || py >= ih as i32 {
-                    continue;
-                }
                 for px in px_min..=px_max {
-                    if px < 0 || px >= iw as i32 {
-                        continue;
-                    }
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| lx * lx + ly * ly <= r2);
                     if cov > 0 {
                         blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
@@ -695,13 +702,7 @@ fn draw_dot_halftone(
         }
         DotShape::Square => {
             for py in py_min..=py_max {
-                if py < 0 || py >= ih as i32 {
-                    continue;
-                }
                 for px in px_min..=px_max {
-                    if px < 0 || px >= iw as i32 {
-                        continue;
-                    }
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
                         lx.abs() <= r_f && ly.abs() <= r_f
                     });
@@ -717,13 +718,7 @@ fn draw_dot_halftone(
             let ang = angle_deg * PI / 180.0;
             let (cos_a, sin_a) = (ang.cos(), ang.sin());
             for py in py_min..=py_max {
-                if py < 0 || py >= ih as i32 {
-                    continue;
-                }
                 for px in px_min..=px_max {
-                    if px < 0 || px >= iw as i32 {
-                        continue;
-                    }
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
                         let rx = lx * cos_a + ly * sin_a;
                         let ry = -lx * sin_a + ly * cos_a;
@@ -738,13 +733,7 @@ fn draw_dot_halftone(
         DotShape::RegularPolygon { sides } => {
             let n = sides.max(3) as usize;
             for py in py_min..=py_max {
-                if py < 0 || py >= ih as i32 {
-                    continue;
-                }
                 for px in px_min..=px_max {
-                    if px < 0 || px >= iw as i32 {
-                        continue;
-                    }
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
                         point_in_regular_polygon(lx, ly, r_f, n)
                     });
@@ -921,6 +910,67 @@ mod tests {
                 assert_eq!(a, b, "centres divergents pour n={n}");
             }
         }
+    }
+
+    #[test]
+    fn palette_centers_keep_available_colors_when_no_reduction_is_needed() {
+        let red = dot(0.0, 0.0, [255, 0, 0]);
+        let blue = dot(1.0, 0.0, [0, 0, 255]);
+        assert_eq!(
+            quantize_palette_centers(&[red.clone(), blue.clone()], 2),
+            vec![[255, 0, 0], [0, 0, 255]]
+        );
+        let duplicate = dot(2.0, 0.0, [255, 0, 0]);
+        assert_eq!(
+            quantize_palette_centers(&[red, blue, duplicate], 3),
+            vec![[255, 0, 0], [0, 0, 255]],
+            "les couleurs uniques restent dans leur ordre d'apparition"
+        );
+    }
+
+    #[test]
+    fn rgba_dithering_with_two_dots_stays_in_the_available_colors() {
+        const RED: [u8; 3] = [255, 0, 0];
+        const BLUE: [u8; 3] = [0, 0, 255];
+        let bg = [240, 235, 225];
+        let src = RgbImage::from_pixel(8, 6, Rgb([0, 0, 0]));
+        let dots = vec![
+            Dot {
+                radius: 1.35,
+                ..dot(2.0, 3.0, RED)
+            },
+            Dot {
+                radius: 1.35,
+                ..dot(5.0, 3.0, BLUE)
+            },
+        ];
+        let params = FilterParams {
+            palette_size: Some(2),
+            dithering: crate::filter::dither::Dithering::Bayer4,
+            bg_color: bg,
+            transparent: true,
+            ..FilterParams::default()
+        };
+        let out = render_rgba(&src, &dots, &params);
+        let mut saw_background = false;
+        let mut saw_red = false;
+        let mut saw_blue = false;
+        for pixel in out.pixels() {
+            let rgb = [pixel[0], pixel[1], pixel[2]];
+            if pixel[3] == 0 {
+                assert_eq!(rgb, bg, "le fond transparent conserve ses RGB");
+                saw_background = true;
+            } else {
+                assert!(
+                    rgb == RED || rgb == BLUE,
+                    "couleur tramée hors palette : {rgb:?}, alpha {}",
+                    pixel[3]
+                );
+                saw_red |= rgb == RED;
+                saw_blue |= rgb == BLUE;
+            }
+        }
+        assert!(saw_background && saw_red && saw_blue, "motif incomplet");
     }
 
     #[test]

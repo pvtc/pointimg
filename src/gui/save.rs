@@ -165,6 +165,13 @@ impl App {
     }
 
     pub(crate) fn save_svg(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if !self.has_final_result() {
+            self.status = frontend::gettext(
+                "Rendu en pleine résolution en cours — réessayez dans un instant.",
+            )
+            .to_string();
+            return;
+        }
         let path = frontend::ensure_svg_extension(path);
         if !io::confirm_overwrite(&path) {
             self.notify(frontend::msg::save_cancelled());

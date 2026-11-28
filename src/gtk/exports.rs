@@ -23,12 +23,12 @@ use crate::State;
 
 type St = Rc<RefCell<State>>;
 
-/// Starts the measurement if the displayed result is final and not already
-/// measured.
+/// Starts the measurement if the displayed result is final, matches the
+/// current parameters and is not already measured.
 pub(crate) fn refresh(state: &St, tx: &async_channel::Sender<Msg>) {
     let (revision, source_size, transparent, bg, image) = {
         let st = state.borrow();
-        if !st.result_is_final {
+        if !st.can_export_result() {
             return;
         }
         // Already measured (or in progress) for this result: we do not encode
@@ -102,4 +102,44 @@ pub(crate) fn comparison(state: &St) -> Option<String> {
         .export_sizes
         .as_ref()
         .and_then(|sizes| sizes.comparison(ExportFormat::default_export()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::RgbaImage;
+
+    #[test]
+    fn refresh_ignores_a_final_result_from_other_parameters() {
+        let (tx, _rx) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(State::new(tx.clone())));
+        {
+            let mut st = state.borrow_mut();
+            st.result = Some(Arc::new(RgbaImage::new(2, 2)));
+            st.result_is_final = true;
+            st.result_params_revision = 0;
+            st.params_revision = 1;
+            st.source_size = Some(1);
+        }
+        let generation = state
+            .borrow()
+            .export_sizes_generation
+            .load(Ordering::Acquire);
+
+        refresh(&state, &tx);
+
+        assert_eq!(
+            state
+                .borrow()
+                .export_sizes_generation
+                .load(Ordering::Acquire),
+            generation
+        );
+        assert!(
+            !state
+                .borrow()
+                .export_sizes_computing
+                .load(Ordering::Acquire)
+        );
+    }
 }

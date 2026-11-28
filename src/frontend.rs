@@ -824,12 +824,40 @@ pub fn temporary_path(path: &Path) -> PathBuf {
     ))
 }
 
-/// Replaces `to` with `from` (removes the target first on Windows).
+/// Replaces `to` with `from` without unlinking the destination first.
 pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
-    if to.exists() {
-        std::fs::remove_file(to)?;
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        let from: Vec<u16> = from
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let to: Vec<u16> = to
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: both wide strings are NUL-terminated and stay alive until
+        // the API returns. MoveFileExW performs the replacement itself.
+        let replaced = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if replaced == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
     }
+    #[cfg(not(windows))]
     std::fs::rename(from, to)
 }
 
@@ -963,6 +991,7 @@ fn image_format(extension: &str) -> image::ImageResult<image::ImageFormat> {
         "jpg" | "jpeg" => Ok(image::ImageFormat::Jpeg),
         "webp" => Ok(image::ImageFormat::WebP),
         "bmp" => Ok(image::ImageFormat::Bmp),
+        "gif" => Ok(image::ImageFormat::Gif),
         "tif" | "tiff" => Ok(image::ImageFormat::Tiff),
         "avif" => Ok(image::ImageFormat::Avif),
         _ => Err(image::ImageError::IoError(std::io::Error::new(
@@ -1298,6 +1327,10 @@ mod tests {
             PathBuf::from("out.gif")
         );
         assert_eq!(
+            ensure_image_extension(PathBuf::from("out.GIF"), "png"),
+            PathBuf::from("out.GIF")
+        );
+        assert_eq!(
             ensure_image_extension(PathBuf::from("out"), "png"),
             PathBuf::from("out.png")
         );
@@ -1330,6 +1363,25 @@ mod tests {
                 decoded.get_pixel(0, 0)[3],
                 128,
                 "{extension} a perdu son canal alpha"
+            );
+        }
+    }
+
+    #[test]
+    fn gif_encoder_round_trips_and_matches_extension_normalization() {
+        let img = RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]));
+        for extension in ["gif", "GIF"] {
+            assert_eq!(
+                ensure_image_extension(PathBuf::from(format!("out.{extension}")), "png"),
+                PathBuf::from(format!("out.{extension}"))
+            );
+            let bytes = encode_rgba_extension(extension, &img, false, [255, 255, 255])
+                .expect("encodage GIF de test");
+            let decoded = image::load_from_memory(&bytes).expect("décodage GIF de test");
+            assert_eq!((decoded.width(), decoded.height()), (2, 2));
+            assert_eq!(
+                image::guess_format(&bytes).unwrap(),
+                image::ImageFormat::Gif
             );
         }
     }

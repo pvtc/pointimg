@@ -281,8 +281,10 @@ pointimg -i photo.jpg -o stochastic.png --halftone cmyk --screening fm
 | `--halftone-min-radius`  |       | `0.002`      | Min radius per ink dot (fraction of `min(W,H)`)                                                          |
 | `--halftone-max-dot`     |       | `0.85`       | Max radius per ink dot (fraction of trame step)                                                          |
 
-**Output formats (driven by file extension):** PNG, JPEG, BMP, TIFF, WebP by default.
-AVIF requires `cargo build --features avif` (pulls in `ravif`). Transparent PNG
+**Output formats (driven by file extension):** PNG, JPEG, BMP, TIFF, WebP and GIF by default.
+AVIF requires `cargo build --features avif` (pulls in `ravif`). An explicit output
+ICC path is rejected for BMP/GIF/AVIF because the current encoders cannot embed it.
+Transparent PNG
 (`--bg transparent`) produces RGBA; SVG omits the background `<rect>` when
 `transparent` is set.
 
@@ -419,39 +421,29 @@ exactly the rendered image, eliminating double-calculation and ensuring PNG/SVG
 consistency. For Voronoi and K-means, the last iteration of the progressive
 loop returns its dots directly without re-rendering the image (eliminating double rendering).
 
-**SVG-only path (`compute_dots`):** when only dots are needed (SVG export
-without PNG), the `compute_dots()` function calculates dots without rendering the PNG image.
-Internally, it dispatches to `compute_dots_voronoi()` or `compute_dots_kmeans()`
-which run the Lloyd/K-means iterations and return dots directly.
+**No-render dot path (`compute_dots_with_iteration_counts`):** SVG and RGBA
+exports need dots but not an intermediate RGB image. This entry point reports
+iteration progress and returns dots directly for every algorithm. The CLI SVG
+path uses it, and `apply_with_iteration_counts` / `apply_rgba_with_iterations`
+render exactly once after it returns.
 
 ```
-compute_dots()
-  ├─ Grid / Quadtree  → apply_with_progress() (classic rendering, dots extracted)
-  ├─ Voronoi          → compute_dots_voronoi() (Lloyd iterations without PNG rendering)
-  └─ Kmeans           → compute_dots_kmeans()  (K-means iterations without PNG rendering)
+compute_dots_with_iteration_counts()
+  ├─ Grid / Quadtree  → dots_grid() / dots_quadtree()
+  ├─ Voronoi          → compute_dots_voronoi_with_iterations()
+  └─ Kmeans           → compute_dots_kmeans_with_iterations()
 ```
 
-**`apply_with_iteration_counts` — the same, without the intermediate images.**
-`apply_with_progress` renders a whole image at every Lloyd iteration to feed the
-callback. That is what a GUI wants: it shows the previews. The CLI does not —
-its callback only prints a progress line — and it was paying one
-full-resolution render per iteration for a picture it never looked at. This
-entry point takes `FnMut(usize, usize)` instead, and lets `run_lloyd` skip the
-build+render inside the loop. The progress line is still printed (the iteration
-callback is separate from the image), and the output is bit-identical to the
-direct path — a regression test compares the two over several iterations,
-variances and algorithms, including halftone. Measured 1.21× on a 1000×800
-preview.
+**`apply_with_progress`** remains the GUI path: it renders intermediate images
+for display. **`apply_with_iteration_counts`** takes `FnMut(usize, usize)` and
+renders only the final image; **`apply_rgba_with_iterations`** does the same for
+an RGBA export, without first rendering and discarding an RGB buffer.
 
 ```text
-pub fn apply_with_iteration_counts<F>(src, params, cancel, on_iter: F)
-    -> Result<(RgbImage, Vec<Dot>)>
+pub fn compute_dots_with_iteration_counts<F>(src, params, cancel, on_iter: F)
+    -> Result<Vec<Dot>>
 where F: FnMut(usize, usize);
 ```
-
-The internal contract is `FnMut(usize, usize, Option<&RgbImage>)`: `None` means
-"no preview". The public entry points that promise an image convert back, so the
-difference cannot leak into their signatures.
 
 ---
 

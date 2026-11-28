@@ -25,9 +25,9 @@ A pointillist filter that transforms images into compositions of colored dots of
 - **Four dithering algorithms** on the quantized palette: Floyd-Steinberg, Riemersma (long tail, fewer worms) and ordered Bayer 4×4 / 8×8 screens for the pixel-art look — `--dithering [MODE]`
 - **Halftone screen angle**: rotate the Grid lattice via `--grid-angle`
 - **CMYK rosette** & **N-colors dominant** halftone (`--halftone cmyk|dominant-N`) — true ink-over-ink multiply compositing, AM rotating-screen or FM stochastic-blue-noise screening
-- **Output formats**: PNG/JPEG/BMP/TIFF/WebP by default; AVIF via `--features avif`
+- **Output formats**: PNG/JPEG/BMP/TIFF/WebP/GIF by default; AVIF via `--features avif`
 - **SVG export**: true vector dots; halftone inks use `mix-blend-mode: multiply`. Dithering is a raster pass and is not reproduced in SVG (a warning is emitted)
-- **Color profiles**: `--input-profile` accepts `auto` (embedded profile, otherwise sRGB), `srgb`, `display-p3` and `.icc` paths. `--output-profile` accepts only `srgb` (default), `auto` (no profile embedded) or a path to an `.icc` file — there is no `display-p3` keyword for output (use an explicit `.icc` file), and it is rejected for SVG exports
+- **Color profiles**: `--input-profile` accepts `auto` (embedded profile, otherwise sRGB), `srgb`, `display-p3` and `.icc` paths. `--output-profile` accepts only `srgb` (default), `auto` (no profile embedded) or a path to an `.icc` file — there is no `display-p3` keyword for output (use an explicit `.icc` file). It is rejected for SVG exports and for an explicit ICC profile in BMP/GIF/AVIF, which the current encoder cannot tag
 - **Optional GPU density pass**: build with `--features gpu`, enable with
   `POINTIMG_GPU=1`; CPU/SAT fallback remains automatic
 

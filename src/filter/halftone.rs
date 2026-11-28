@@ -442,10 +442,18 @@ fn screen_am(src: &RgbImage, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<D
     screen_am_dimensions(w, h, channel, cfg)
 }
 
+/// Screen step in pixels, bounded by the image scale.
+///
+/// The lower bound keeps cells addressable; the upper bound prevents a tiny
+/// but valid frequency from creating image-sized radii and unbounded sampling.
+fn screen_step(img_min: f32, frequency: f32) -> f32 {
+    (img_min / frequency).clamp(2.0, img_min.max(2.0))
+}
+
 fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<Dot> {
     let img_min = w.min(h) as f32;
     // Screen step in pixels: the higher the frequency → the smaller the cell.
-    let step = (img_min / cfg.screen_frequency).max(2.0);
+    let step = screen_step(img_min, cfg.screen_frequency);
     // Grid bounds in rotated space (wide enough to cover the whole image).
     let half_diag = ((w as f32).hypot(h as f32)) / 2.0 + step;
     let extent = (half_diag / step).ceil() as i32 + 1;
@@ -500,7 +508,7 @@ fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
 /// Mean of `coverage` (quantized to u8) inside a disk centered on `(px, py)`
 /// of radius `r`. Returns a value ∈ [0, 1].
 fn sample_coverage_disk(coverage: &[u8], w: u32, h: u32, px: f32, py: f32, r: f32) -> f32 {
-    let r_i = r.ceil() as i32;
+    let r_i = r.ceil() as i64;
     if r_i <= 0 {
         let ix = px as u32 % w;
         let iy = py as u32 % h;
@@ -509,21 +517,36 @@ fn sample_coverage_disk(coverage: &[u8], w: u32, h: u32, px: f32, py: f32, r: f3
     let r2 = r * r;
     let mut sum = 0u32;
     let mut n = 0u32;
-    let cx_i = px as i32;
-    let cy_i = py as i32;
-    for dy in -r_i..=r_i {
+    let cx_i = px as i64;
+    let cy_i = py as i64;
+    let iw = i64::from(w);
+    let ih = i64::from(h);
+
+    // Intersect the disk's integer bounding box with the image before doing
+    // any distance work. Distances stay in i64 even for a pathological radius.
+    let dx_min = (-r_i).max(-cx_i);
+    let dx_max = r_i.min(iw - 1 - cx_i);
+    let dy_min = (-r_i).max(-cy_i);
+    let dy_max = r_i.min(ih - 1 - cy_i);
+    let fallback = || {
+        let ix = (px as u32).min(w - 1);
+        let iy = (py as u32).min(h - 1);
+        coverage[(iy * w + ix) as usize] as f32 / 255.0
+    };
+    if dx_min > dx_max || dy_min > dy_max {
+        return fallback();
+    }
+
+    for dy in dy_min..=dy_max {
         let py_i = cy_i + dy;
-        if py_i < 0 || py_i >= h as i32 {
-            continue;
-        }
-        for dx in -r_i..=r_i {
-            if (dx * dx + dy * dy) as f32 > r2 {
+        for dx in dx_min..=dx_max {
+            let distance_sq = dx * dx + dy * dy;
+            // Keep the historical f32 boundary comparison while avoiding the
+            // i32 overflow of squaring large offsets.
+            if distance_sq as f32 > r2 {
                 continue;
             }
             let px_i = cx_i + dx;
-            if px_i < 0 || px_i >= w as i32 {
-                continue;
-            }
             sum += coverage[(py_i as u32 * w + px_i as u32) as usize] as u32;
             n += 1;
         }
@@ -531,10 +554,7 @@ fn sample_coverage_disk(coverage: &[u8], w: u32, h: u32, px: f32, py: f32, r: f3
     if n > 0 {
         sum as f32 / (n as f32 * 255.0)
     } else {
-        // Fallback at the exact center.
-        let ix = (px as u32).min(w - 1);
-        let iy = (py as u32).min(h - 1);
-        coverage[(iy * w + ix) as usize] as f32 / 255.0
+        fallback()
     }
 }
 
@@ -554,7 +574,7 @@ fn screen_fm(src: &RgbImage, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<D
 
 fn screen_fm_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<Dot> {
     let img_min = w.min(h) as f32;
-    let step = (img_min / cfg.screen_frequency).max(2.0);
+    let step = screen_step(img_min, cfg.screen_frequency);
     let half_diag = ((w as f32).hypot(h as f32)) / 2.0 + step;
     let extent = (half_diag / step).ceil() as i32 + 1;
 
@@ -632,4 +652,97 @@ fn lcg_next(state: &mut u64) -> f32 {
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407);
     ((*state >> 32) as f32) / (u32::MAX as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::params::{Algorithm, FilterParams};
+
+    /// Historical small-radius sampler, used to pin normal rendering behavior.
+    fn sample_coverage_disk_reference(
+        coverage: &[u8],
+        w: u32,
+        h: u32,
+        px: f32,
+        py: f32,
+        r: f32,
+    ) -> f32 {
+        let r_i = r.ceil() as i32;
+        let r2 = r * r;
+        let cx_i = px as i32;
+        let cy_i = py as i32;
+        let mut sum = 0u32;
+        let mut n = 0u32;
+        for dy in -r_i..=r_i {
+            let py_i = cy_i + dy;
+            if py_i < 0 || py_i >= h as i32 {
+                continue;
+            }
+            for dx in -r_i..=r_i {
+                if (dx * dx + dy * dy) as f32 > r2 {
+                    continue;
+                }
+                let px_i = cx_i + dx;
+                if px_i < 0 || px_i >= w as i32 {
+                    continue;
+                }
+                sum += coverage[(py_i as u32 * w + px_i as u32) as usize] as u32;
+                n += 1;
+            }
+        }
+        sum as f32 / (n as f32 * 255.0)
+    }
+
+    #[test]
+    fn coverage_clipping_preserves_the_normal_disk() {
+        let (w, h) = (7u32, 5u32);
+        let coverage: Vec<u8> = (0..w * h).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+        for (px, py, r) in [(3.2, 2.4, 2.75), (0.4, 0.7, 1.5), (6.5, 4.2, 2.0)] {
+            assert_eq!(
+                sample_coverage_disk(&coverage, w, h, px, py, r),
+                sample_coverage_disk_reference(&coverage, w, h, px, py, r),
+                "échantillonnage changé en ({px}, {py}), r={r}"
+            );
+        }
+    }
+
+    #[test]
+    fn coverage_sampling_clips_a_pathological_radius_to_the_image() {
+        let (w, h) = (8u32, 6u32);
+        let coverage: Vec<u8> = (0..w * h).map(|i| ((i * 53 + 7) % 256) as u8).collect();
+        let actual = sample_coverage_disk(&coverage, w, h, 3.5, 2.5, 100_000.0);
+        let sum: u32 = coverage.iter().map(|&value| u32::from(value)).sum();
+        let expected = sum as f32 / ((w * h) as f32 * 255.0);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn screen_step_is_bounded_without_changing_normal_cells() {
+        assert_eq!(screen_step(64.0, 60.0), 2.0);
+        assert_eq!(screen_step(1.0, 60.0), 2.0);
+        assert_eq!(screen_step(32.0, 0.0001), 32.0);
+    }
+
+    #[test]
+    fn very_low_am_frequency_renders_without_leaving_the_image() {
+        let src = RgbImage::from_pixel(64, 32, Rgb([0, 0, 0]));
+        let params = FilterParams {
+            algorithm: Algorithm::Halftone,
+            halftone: HalftoneMode::Cmyk {
+                angles: [15.0, 75.0, 0.0, 45.0],
+            },
+            halftone_frequency: 0.0001,
+            rng_seed: Some(3),
+            ..FilterParams::default()
+        };
+        let (out, _) =
+            crate::filter::apply_rgba(&src, &params).expect("halftone à fréquence basse");
+        assert_eq!(out.dimensions(), (64, 32));
+        assert!(
+            out.pixels()
+                .any(|pixel| pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255),
+            "un écran noir doit produire de l'encre"
+        );
+    }
 }

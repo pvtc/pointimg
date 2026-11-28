@@ -611,6 +611,7 @@ dependencies = [
  "rayon",
  "serde",
  "toml",
+ "windows-sys",
 ]
 
 [[package]]

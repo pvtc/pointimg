@@ -25,9 +25,9 @@ Filtre pointilliste qui transforme une image en une composition de points color�
 - **Quatre algorithmes de dithering** sur la palette quantifiée : Floyd-Steinberg, Riemersma (queue longue, moins de « vers ») et les trames ordonnées de Bayer 4×4 / 8×8 pour le rendu « pixel art » — `--dithering [MODE]`
 - **Angle de trame halftone** : rotation de la grille via `--grid-angle`
 - **Rosette CMJN** & **halftone N couleurs dominantes** (`--halftone cmyk|dominant-N`) — mélange soustractif multiply, screening AM (grille rotationée) ou FM (blue noise stochastique)
-- **Formats de sortie** : PNG/JPEG/BMP/TIFF/WebP par défaut ; AVIF via `--features avif`
+- **Formats de sortie** : PNG/JPEG/BMP/TIFF/WebP/GIF par défaut ; AVIF via `--features avif`
 - **Export SVG** : vrais points vectoriels ; les encres halftone utilisent `mix-blend-mode: multiply`. Le dithering est une passe raster et n'est pas reproduit en SVG (un avertissement est émis)
-- **Profils colorimétriques** : `--input-profile` accepte `auto` (profil embarqué, sinon sRGB), `srgb`, `display-p3` et les chemins `.icc`. `--output-profile` n'accepte que `srgb` (par défaut), `auto` (aucun profil embarqué) ou le chemin d'un fichier `.icc` — il n'existe pas de mot-clé `display-p3` en sortie (utilisez un fichier `.icc` explicite), et l'option est refusée pour les exports SVG
+- **Profils colorimétriques** : `--input-profile` accepte `auto` (profil embarqué, sinon sRGB), `srgb`, `display-p3` et les chemins `.icc`. `--output-profile` n'accepte que `srgb` (par défaut), `auto` (aucun profil embarqué) ou le chemin d'un fichier `.icc` — il n'existe pas de mot-clé `display-p3` en sortie (utilisez un fichier `.icc` explicite). L'option est refusée pour les exports SVG et pour un profil ICC explicite en BMP/GIF/AVIF, formats que l'encodeur actuel ne peut pas baliser
 - **Density map GPU optionnelle** : compiler avec `--features gpu`, activer avec
   `POINTIMG_GPU=1` ; fallback CPU/SAT automatique
 - **Protection des ressources** : dimensions vérifiées avant décodage, maximum 8M de pixels,

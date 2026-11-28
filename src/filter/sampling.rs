@@ -152,7 +152,31 @@ pub(crate) fn build_dots_from_seeds(
             },
         );
 
-    let nn_radii = nearest_neighbor_radii(seeds);
+    // Caps describe the geometry of occupied positions, not the number of
+    // seeds sharing a position. Duplicate seeds must retain a non-zero cap;
+    // only distinct positions determine the nearest-neighbour distance.
+    let mut position_of_seed = Vec::with_capacity(k);
+    let mut distinct_positions = Vec::with_capacity(k);
+    let mut distinct_index = std::collections::HashMap::with_capacity(k);
+    // f32 has no Hash/Eq implementation. Bit keys give exact deduplication;
+    // normalize signed zero because both signs denote the same position.
+    let position_key = |x: f32, y: f32| {
+        let x = if x == 0.0 { 0.0 } else { x };
+        let y = if y == 0.0 { 0.0 } else { y };
+        (x.to_bits(), y.to_bits())
+    };
+    for &(x, y) in seeds {
+        let index = *distinct_index.entry(position_key(x, y)).or_insert_with(|| {
+            distinct_positions.push((x, y));
+            distinct_positions.len() - 1
+        });
+        position_of_seed.push(index);
+    }
+    let distinct_caps = nearest_neighbor_radii(&distinct_positions);
+    let nn_radii: Vec<f32> = position_of_seed
+        .iter()
+        .map(|&index| distinct_caps[index])
+        .collect();
 
     seeds
         .iter()
@@ -169,14 +193,108 @@ pub(crate) fn build_dots_from_seeds(
             let avg_density = (sum_d[i] / n as f64) as f32;
             let r_uncapped = radius_for_dot(lum, avg_density, img_min, params);
             let r_nn_cap = nn_radii[i] * 0.8;
+            let mut radius = r_uncapped.min(r_nn_cap);
+            if distinct_positions.len() == 1 {
+                // With every seed on one position there is no spacing cap.
+                // Keep the occupied dot visible even on a 1×1 image: the 4×4
+                // anti-alias grid's nearest sample is ~0.177 px from center.
+                radius = radius.max(0.25);
+            }
             Dot {
                 x,
                 y,
                 color: avg,
-                radius: r_uncapped.min(r_nn_cap),
+                radius,
             }
         })
         .collect()
+}
+
+/// One node of a balanced two-dimensional kd-tree.
+///
+/// The split axis alternates at every level, so even fully aligned seeds keep
+/// logarithmic tree depth instead of degenerating into a quadratic scan.
+struct KdNode {
+    seed: usize,
+    left: Option<Box<KdNode>>,
+    right: Option<Box<KdNode>>,
+}
+
+impl KdNode {
+    fn build(seeds: &[(f32, f32)], indices: &mut [usize], depth: usize) -> Option<Box<Self>> {
+        if indices.is_empty() {
+            return None;
+        }
+        let axis = depth % 2;
+        let mid = indices.len() / 2;
+        indices.select_nth_unstable_by(mid, |&a, &b| {
+            let coordinate = |index: usize| {
+                if axis == 0 {
+                    seeds[index].0
+                } else {
+                    seeds[index].1
+                }
+            };
+            coordinate(a).total_cmp(&coordinate(b))
+        });
+
+        let seed = indices[mid];
+        let (left, right_with_node) = indices.split_at_mut(mid);
+        Some(Box::new(Self {
+            seed,
+            left: Self::build(seeds, left, depth + 1),
+            right: Self::build(seeds, &mut right_with_node[1..], depth + 1),
+        }))
+    }
+
+    fn nearest_sq(
+        &self,
+        seeds: &[(f32, f32)],
+        query: (f32, f32),
+        query_index: usize,
+        depth: usize,
+        best: &mut f32,
+    ) {
+        if *best == 0.0 {
+            return;
+        }
+        let (sx, sy) = seeds[self.seed];
+        if self.seed != query_index {
+            let dx = sx - query.0;
+            let dy = sy - query.1;
+            let distance = dx * dx + dy * dy;
+            if distance < *best {
+                *best = distance;
+            }
+        }
+
+        let delta = if depth.is_multiple_of(2) {
+            query.0 - sx
+        } else {
+            query.1 - sy
+        };
+        let (near, far) = if delta < 0.0 {
+            (&self.left, &self.right)
+        } else {
+            (&self.right, &self.left)
+        };
+        if let Some(node) = near {
+            node.nearest_sq(seeds, query, query_index, depth + 1, best);
+        }
+        if *best == 0.0 {
+            return;
+        }
+        // The split-plane distance is a lower bound for the far subtree. The
+        // negated comparison also keeps NaN coordinates from pruning candidates.
+        let plane_distance_sq = delta * delta;
+        if plane_distance_sq
+            .partial_cmp(&*best)
+            .is_none_or(|ordering| ordering.is_lt())
+            && let Some(node) = far
+        {
+            node.nearest_sq(seeds, query, query_index, depth + 1, best);
+        }
+    }
 }
 
 pub(crate) fn nearest_neighbor_radii(seeds: &[(f32, f32)]) -> Vec<f32> {
@@ -185,31 +303,17 @@ pub(crate) fn nearest_neighbor_radii(seeds: &[(f32, f32)]) -> Vec<f32> {
         return vec![f32::MAX; k];
     }
 
-    let mut by_x: Vec<usize> = (0..k).collect();
-    by_x.sort_unstable_by(|&a, &b| seeds[a].0.total_cmp(&seeds[b].0));
-
-    let mut min_dist_sq = vec![f32::MAX; k];
-
-    for (rank, &i) in by_x.iter().enumerate() {
-        let (ax, ay) = seeds[i];
-        for &j in by_x.iter().skip(rank + 1) {
-            let dx = seeds[j].0 - ax;
-            let dx2 = dx * dx;
-            if dx2 >= min_dist_sq[i] && dx2 >= min_dist_sq[j] {
-                break;
+    let mut indices: Vec<usize> = (0..k).collect();
+    let root = KdNode::build(seeds, &mut indices, 0);
+    (0..k)
+        .map(|index| {
+            let mut best = f32::MAX;
+            if let Some(node) = &root {
+                node.nearest_sq(seeds, seeds[index], index, 0, &mut best);
             }
-            let dy = seeds[j].1 - ay;
-            let d2 = dx2 + dy * dy;
-            if d2 < min_dist_sq[i] {
-                min_dist_sq[i] = d2;
-            }
-            if d2 < min_dist_sq[j] {
-                min_dist_sq[j] = d2;
-            }
-        }
-    }
-
-    min_dist_sq.iter().map(|&d| d.sqrt() * 0.5).collect()
+            best.sqrt() * 0.5
+        })
+        .collect()
 }
 
 pub(crate) fn lcg_next(state: &mut u64) -> f32 {
@@ -245,5 +349,91 @@ mod tests {
         let weights = vec![1.0f32; 64];
         let seeds = importance_sample(&weights, 8, 8, 8, 1);
         assert_eq!(seeds.len(), 8);
+    }
+
+    fn brute_force_neighbor_radii(seeds: &[(f32, f32)]) -> Vec<f32> {
+        if seeds.len() <= 1 {
+            return vec![f32::MAX; seeds.len()];
+        }
+        (0..seeds.len())
+            .map(|i| {
+                let mut best = f32::MAX;
+                for (j, &other) in seeds.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    let dx = seeds[i].0 - other.0;
+                    let dy = seeds[i].1 - other.1;
+                    let distance = dx * dx + dy * dy;
+                    if distance < best {
+                        best = distance;
+                    }
+                }
+                best.sqrt() * 0.5
+            })
+            .collect()
+    }
+
+    #[test]
+    fn neighbor_radii_match_brute_force_including_duplicates() {
+        let mut state = 0x9e37_79b9u64;
+        let mut random = Vec::with_capacity(160);
+        for i in 0..160 {
+            if i > 0 && i % 11 == 0 {
+                random.push(random[i - 1]);
+            } else {
+                random.push((
+                    (lcg_next(&mut state) - 0.5) * 1000.0,
+                    (lcg_next(&mut state) - 0.5) * 1000.0,
+                ));
+            }
+        }
+        let cases: [Vec<(f32, f32)>; 5] = [
+            Vec::new(),
+            vec![(1.0, 2.0)],
+            vec![(0.0, 0.0), (0.0, 0.0), (3.0, 4.0), (3.0, 4.0), (0.0, 0.0)],
+            (0..40).map(|i| (7.0, i as f32 * 2.0)).collect(),
+            random,
+        ];
+        for seeds in cases {
+            assert_eq!(
+                nearest_neighbor_radii(&seeds),
+                brute_force_neighbor_radii(&seeds),
+                "écart avec le brute force pour {} graines",
+                seeds.len()
+            );
+        }
+    }
+
+    #[test]
+    fn neighbor_radii_handle_thousands_of_vertically_aligned_seeds() {
+        let seeds: Vec<(f32, f32)> = (0..4096).map(|i| (12.5, i as f32 * 0.75)).collect();
+        let radii = nearest_neighbor_radii(&seeds);
+        assert_eq!(radii.len(), seeds.len());
+        assert!(
+            radii.iter().all(|&radius| radius == 0.375),
+            "chaque graine voisine est à 0,75 px"
+        );
+    }
+
+    #[test]
+    fn duplicate_only_voronoi_seeds_keep_a_visible_dot_on_one_pixel() {
+        use std::sync::atomic::AtomicBool;
+
+        let src = RgbImage::from_pixel(1, 1, image::Rgb([0, 0, 0]));
+        let params = FilterParams {
+            num_points: 2,
+            iterations: 0,
+            rng_seed: Some(9),
+            variance_sensitivity: 0.0,
+            max_boost: 1.0,
+            ..FilterParams::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let (out, dots) = crate::filter::apply_with_progress(&src, &params, &cancel, |_, _, _| {})
+            .expect("Voronoi sur un pixel");
+        assert!(dots.iter().any(|dot| dot.radius > 0.0), "aucun dot visible");
+        assert_eq!(out.dimensions(), (1, 1));
+        assert_ne!(out.get_pixel(0, 0).0, [255, 255, 255], "sortie blanche");
     }
 }

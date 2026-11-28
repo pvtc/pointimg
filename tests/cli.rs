@@ -240,6 +240,115 @@ fn preset_is_versioned_and_can_be_replayed() {
 }
 
 #[test]
+fn preset_write_is_deferred_until_preflight_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    let output = dir.path().join("out.png");
+    let preset = dir.path().join("preset.toml");
+    write_image(&input, [10, 20, 30]);
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--save-preset",
+            preset.to_str().unwrap(),
+            "--preview",
+            "not-a-size",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--preview"));
+    assert!(
+        !preset.exists(),
+        "un preview invalide ne doit pas écrire le preset"
+    );
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--save-preset",
+            preset.to_str().unwrap(),
+            "--svg",
+            "--output-profile",
+            "display-p3",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--output-profile"));
+    assert!(
+        !preset.exists(),
+        "un profil SVG invalide ne doit pas écrire le preset"
+    );
+    assert!(
+        !output.exists(),
+        "aucun rendu ne doit précéder le précontrôle"
+    );
+}
+
+#[test]
+fn preset_cannot_overwrite_an_input_or_a_planned_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    let output = dir.path().join("out.png");
+    write_image(&input, [10, 20, 30]);
+    let original = std::fs::read(&input).unwrap();
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--save-preset",
+            input.to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("collision"))
+        .stderr(predicate::str::contains("input.png"));
+    assert_eq!(
+        std::fs::read(&input).unwrap(),
+        original,
+        "la source ne doit jamais être remplacée par un preset"
+    );
+
+    // The output does not exist yet: its normalized parent identity must still
+    // match the absolute preset path.
+    command()
+        .current_dir(dir.path())
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            "./out.png",
+            "--save-preset",
+            output.to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("collision"))
+        .stderr(predicate::str::contains("out.png"));
+    assert!(
+        !output.exists(),
+        "le preset ne doit pas créer la sortie prévue"
+    );
+}
+
+#[test]
 fn missing_input_and_invalid_preview_fail_cleanly() {
     command()
         .arg("--output")
@@ -432,6 +541,46 @@ fn colliding_batch_outputs_are_rejected() {
 }
 
 #[test]
+fn batch_output_cannot_overwrite_any_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.png");
+    let old_output = dir.path().join("out_0.png");
+    write_image(&input, [10, 20, 30]);
+    write_image(&old_output, [40, 50, 60]);
+    let original_input = std::fs::read(&input).unwrap();
+    let original_output = std::fs::read(&old_output).unwrap();
+
+    command()
+        .args([
+            "--input",
+            &format!("{}/*.png", dir.path().display()),
+            "--output",
+            dir.path().join("out.png").to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "3",
+            "--jobs",
+            "1",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("collision"))
+        .stderr(predicate::str::contains("out_0.png"));
+    assert_eq!(
+        std::fs::read(&input).unwrap(),
+        original_input,
+        "aucune entrée ne doit être modifiée"
+    );
+    assert_eq!(
+        std::fs::read(&old_output).unwrap(),
+        original_output,
+        "l'ancien out_0.png est aussi une entrée du glob"
+    );
+    assert!(!dir.path().join("out_1.png").exists());
+}
+
+#[test]
 fn jobs_are_bounded_and_the_cpu_count_is_logged() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("input.png");
@@ -541,6 +690,70 @@ fn svg_refuses_an_explicit_output_profile_before_reading_an_icc_file() {
         .assert()
         .success();
     assert!(dir.path().join("out.svg").is_file());
+}
+
+#[test]
+fn explicit_icc_is_rejected_before_reading_it_for_unsupported_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    let preset = dir.path().join("preset.toml");
+    let invalid_profile = dir.path().join("invalid.icc");
+    let missing_profile = dir.path().join("missing.icc");
+    write_image(&input, [10, 20, 30]);
+    std::fs::write(&invalid_profile, b"not an ICC profile").unwrap();
+
+    for format in ["bmp", "gif", "avif"] {
+        for profile in [&invalid_profile, &missing_profile] {
+            let output = dir.path().join(format!("out.{format}"));
+            command()
+                .args([
+                    "--input",
+                    input.to_str().unwrap(),
+                    "--output",
+                    output.to_str().unwrap(),
+                    "--output-profile",
+                    profile.to_str().unwrap(),
+                    "--save-preset",
+                    preset.to_str().unwrap(),
+                ])
+                .assert()
+                .failure()
+                .stderr(predicate::str::contains("--output-profile"))
+                .stderr(predicate::str::contains("ICC"))
+                .stderr(predicate::str::contains(format.to_ascii_uppercase()))
+                .stderr(predicate::str::contains(profile.to_str().unwrap()).not());
+            assert!(
+                !output.exists(),
+                "le format {format} doit être refusé avant l'encodage"
+            );
+            assert!(
+                !preset.exists(),
+                "le preset doit attendre le contrôle du profil"
+            );
+        }
+    }
+
+    // The two non-custom keywords remain valid for a format without ICC
+    // support: they request no output tagging rather than an explicit profile.
+    for (name, profile) in [("srgb.bmp", "srgb"), ("auto.bmp", "auto")] {
+        let output = dir.path().join(name);
+        command()
+            .args([
+                "--input",
+                input.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+                "--output-profile",
+                profile,
+                "--algorithm",
+                "grid",
+                "--cols",
+                "3",
+            ])
+            .assert()
+            .success();
+        assert!(output.is_file(), "{profile} doit rester autorisé en BMP");
+    }
 }
 
 #[test]

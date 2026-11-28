@@ -218,6 +218,10 @@ pub(crate) struct App {
     pub result_texture: Option<egui::TextureHandle>,
     pub result_revision: Arc<AtomicU64>,
     pub result_texture_revision: u64,
+    /// Revision of the current parameters and of the parameters that produced
+    /// the displayed result. Exports are allowed only when both match.
+    pub params_revision: Arc<AtomicU64>,
+    pub result_params_revision: Arc<AtomicU64>,
 
     // Dots of the last completed compute (used for the SVG export)
     pub last_dots: Arc<Mutex<Option<Vec<Dot>>>>,
@@ -291,7 +295,7 @@ pub(crate) struct App {
     pub export_sizes_revision: u64,
     pub export_sizes_generation: Arc<AtomicU64>,
     pub export_sizes_computing: Arc<AtomicBool>,
-    pub export_sizes_slot: Arc<Mutex<Option<pointimg::export::ExportSizes>>>,
+    pub export_sizes_slot: Arc<Mutex<Option<(u64, pointimg::export::ExportSizes)>>>,
 
     /// Result of the last completed background export: path, whether it was
     /// an SVG export, and success/error message. Encoding is slow for WebP and
@@ -358,6 +362,8 @@ impl Default for App {
             result_texture: None,
             result_revision: Default::default(),
             result_texture_revision: 0,
+            params_revision: Default::default(),
+            result_params_revision: Default::default(),
             last_dots: Default::default(),
             density_image: None,
             density_texture: None,
@@ -459,8 +465,29 @@ impl App {
         }
     }
 
+    /// Invalidates every artifact derived from the previous parameter set.
+    pub(crate) fn invalidate_result(&mut self) {
+        self.result_is_final.store(false, Ordering::Release);
+        *self.last_dots.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.export_sizes = None;
+        self.export_sizes_generation.fetch_add(1, Ordering::AcqRel);
+        self.export_sizes_computing.store(false, Ordering::Release);
+    }
+
+    /// Records a parameter change and immediately closes the export window.
+    pub(crate) fn invalidate_for_params_change(&mut self) {
+        self.params_revision.fetch_add(1, Ordering::AcqRel);
+        self.invalidate_result();
+    }
+
+    pub(crate) fn result_matches_current_params(&self) -> bool {
+        self.result_params_revision.load(Ordering::Acquire)
+            == self.params_revision.load(Ordering::Acquire)
+    }
+
     /// A setting change: arming the debounce + history.
     pub(crate) fn on_params_changed(&mut self, ctx: &egui::Context) {
+        self.invalidate_for_params_change();
         if self.src_rgb.is_none() {
             return;
         }
@@ -544,6 +571,30 @@ mod tests {
         // And the corner, itself, must be transparent: a desktop icon must not
         // set an opaque square.
         assert_eq!(&icon.rgba[..4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn parameter_revision_blocks_stale_exports_even_after_a_late_worker() {
+        let mut app = App::default();
+        *app.result.lock().unwrap() = Some(Arc::new(RgbaImage::new(1, 1)));
+        app.result_is_final.store(true, Ordering::Release);
+        assert!(app.has_final_result());
+
+        app.invalidate_for_params_change();
+        assert!(!app.has_final_result());
+        assert!(!app.result_matches_current_params());
+
+        // A worker that captured the old parameters must not reopen the export
+        // window merely by publishing its result after the setting changed.
+        app.result_params_revision.store(0, Ordering::Release);
+        app.result_is_final.store(true, Ordering::Release);
+        assert!(!app.has_final_result());
+
+        app.result_params_revision.store(
+            app.params_revision.load(Ordering::Acquire),
+            Ordering::Release,
+        );
+        assert!(app.has_final_result());
     }
 
     #[test]

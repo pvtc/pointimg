@@ -473,7 +473,7 @@ pub(crate) fn refresh_actions(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>)
         let st = state.borrow();
         (
             st.computing,
-            st.result.is_some() && st.result_is_final && !st.computing,
+            st.can_export_result() && !st.computing,
             !st.history.is_empty() || st.pending_commit,
             !st.future.is_empty(),
         )

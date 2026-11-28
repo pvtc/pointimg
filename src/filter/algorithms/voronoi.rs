@@ -143,6 +143,23 @@ pub(crate) fn compute_dots_voronoi(
     params: &FilterParams,
     cancel: &AtomicBool,
 ) -> Result<Vec<Dot>> {
-    let seeds = run_lloyd(src, density, params, cancel, |_, _| {})?;
+    compute_dots_voronoi_with_iterations(src, density, params, cancel, &mut |_, _| {})
+}
+
+/// Voronoi dots with progress callbacks but no raster render.
+///
+/// The CLI uses this for SVG and RGBA exports, where an intermediate RGB
+/// image would be discarded.
+pub(crate) fn compute_dots_voronoi_with_iterations(
+    src: &RgbImage,
+    density: &[f32],
+    params: &FilterParams,
+    cancel: &AtomicBool,
+    on_iter: &mut impl FnMut(usize, usize),
+) -> Result<Vec<Dot>> {
+    let iters = params.iterations;
+    let seeds = run_lloyd(src, density, params, cancel, |iter, _| {
+        on_iter(iter + 1, iters);
+    })?;
     Ok(build_dots_from_seeds(src, density, &seeds, params))
 }

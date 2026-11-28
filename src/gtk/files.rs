@@ -338,7 +338,7 @@ pub(crate) fn save_result(path: PathBuf, state: &Rc<RefCell<State>>, widgets: &R
             );
             return;
         };
-        if !st.result_is_final {
+        if !st.can_export_result() {
             drop(st);
             preview::notify_error(
                 state,
@@ -379,6 +379,19 @@ pub(crate) fn save_svg(path: PathBuf, state: &Rc<RefCell<State>>, widgets: &Rc<W
             preview::notify(state, widgets, &frontend::msg::open_first());
             return;
         };
+        // SVG can still be rendered directly when no raster result exists,
+        // but a preview or cached dots from older parameters must never be used.
+        if st.result.is_some() && !st.can_export_result() {
+            drop(st);
+            preview::notify_error(
+                state,
+                widgets,
+                frontend::gettext(
+                    "Rendu en pleine résolution en cours — réessayez dans un instant.",
+                ),
+            );
+            return;
+        }
         let dims = src.dimensions();
         (
             st.last_dots.clone(),

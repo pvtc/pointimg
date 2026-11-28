@@ -37,7 +37,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use gtk::glib;
@@ -63,6 +63,7 @@ pub(crate) enum Msg {
     },
     Done {
         generation: u64,
+        params_revision: u64,
         image: RgbaImage,
         dots: Vec<Dot>,
         elapsed_ms: u64,
@@ -111,6 +112,10 @@ pub(crate) struct LoadedImage {
 /// Shared application state between the modules.
 pub(crate) struct State {
     pub params: FilterParams,
+    /// Incremented on every effective parameter change.
+    pub params_revision: u64,
+    /// Parameter revision captured by the displayed worker result.
+    pub result_params_revision: u64,
 
     pub src_dynamic: Option<DynamicImage>,
     /// Flattened source, shared instead of cloned: the comparison pane
@@ -196,6 +201,8 @@ impl State {
     fn new(tx: async_channel::Sender<Msg>) -> Self {
         Self {
             params: FilterParams::default(),
+            params_revision: 0,
+            result_params_revision: 0,
             src_dynamic: None,
             src_rgb: None,
             src_path: None,
@@ -248,9 +255,95 @@ impl State {
         }
     }
 
+    /// Marks the displayed result as stale and cancels any export measurement.
+    ///
+    /// This does not advance `params_revision`: starting another compute for
+    /// the same settings only invalidates the result, not the parameters.
+    pub fn invalidate_result(&mut self) {
+        self.result_is_final = false;
+        self.export_sizes = None;
+        self.export_sizes_generation.fetch_add(1, Ordering::AcqRel);
+        self.export_sizes_computing.store(false, Ordering::Release);
+    }
+
+    /// Records an effective parameter change and invalidates dependent results.
+    fn params_changed(&mut self) {
+        self.params_revision += 1;
+        self.invalidate_result();
+        if self.result.is_some() {
+            self.status = pointimg::frontend::msg::stale().to_string();
+        }
+    }
+
+    /// Replaces the parameters, returning whether they really changed.
+    pub fn set_params(&mut self, params: FilterParams) -> bool {
+        if self.params == params {
+            return false;
+        }
+        self.params = params;
+        self.params_changed();
+        true
+    }
+
+    /// Applies a parameter mutation, returning whether it really changed them.
+    pub fn modify_params(&mut self, modify: impl FnOnce(&mut FilterParams)) -> bool {
+        let before = self.params.clone();
+        modify(&mut self.params);
+        if self.params == before {
+            return false;
+        }
+        self.params_changed();
+        true
+    }
+
+    /// Whether the displayed result was produced with the current parameters.
+    pub fn result_matches_current_params(&self) -> bool {
+        self.result_params_revision == self.params_revision
+    }
+
+    /// Only a current, full-resolution result may leave the application.
+    pub fn can_export_result(&self) -> bool {
+        self.result.is_some() && self.result_is_final && self.result_matches_current_params()
+    }
+
+    /// Publishes a worker result, keeping an obsolete one as a stale preview.
+    pub fn accept_result(
+        &mut self,
+        image: RgbaImage,
+        dots: Vec<Dot>,
+        params_revision: u64,
+        elapsed_ms: u64,
+        full_resolution: bool,
+    ) -> bool {
+        self.result = Some(Arc::new(image));
+        self.last_dots = Some(dots);
+        self.result_params_revision = params_revision;
+        self.computing = false;
+        self.compute_start = None;
+        self.last_compute_ms = Some(elapsed_ms);
+        self.result_revision += 1;
+
+        let matches_params = self.result_matches_current_params();
+        self.result_is_final = full_resolution && matches_params;
+        // A stale full-resolution result must not disarm the full pass needed
+        // for the newer parameters.
+        if full_resolution && matches_params {
+            self.final_pass = false;
+        }
+        self.status = if !matches_params {
+            pointimg::frontend::msg::stale().to_string()
+        } else if full_resolution {
+            pointimg::frontend::gettext("Calcul terminé.").to_string()
+        } else {
+            pointimg::frontend::gettext("Aperçu calculé — finalisation en cours…").to_string()
+        };
+        matches_params
+    }
+
     /// The displayed result no longer matches the current settings.
     pub fn result_is_stale(&self) -> bool {
-        (self.result.is_some() && !self.result_is_final) || self.computing
+        (self.result.is_some() && (!self.result_is_final || !self.result_matches_current_params()))
+            || self.computing
     }
 
     /// Is the running compute at full resolution?
@@ -369,4 +462,129 @@ fn main() -> glib::ExitCode {
     // the command line paths to the `open` signal.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     app.run_with_args_os(&args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> State {
+        let (tx, _rx) = async_channel::unbounded();
+        State::new(tx)
+    }
+
+    fn mark_result_final(state: &mut State) {
+        state.result = Some(Arc::new(RgbaImage::new(2, 2)));
+        state.result_is_final = true;
+        state.result_params_revision = state.params_revision;
+    }
+
+    #[test]
+    fn parameter_changes_invalidate_result_and_export_measurements() {
+        let mut state = test_state();
+        mark_result_final(&mut state);
+        state.export_sizes = Some(ExportSizes::default());
+        state.export_sizes_computing.store(true, Ordering::Release);
+        let old_export_generation = state.export_sizes_generation.load(Ordering::Acquire);
+
+        let mut params = state.params.clone();
+        params.num_points += 1;
+        assert!(state.set_params(params));
+
+        assert_eq!(state.params_revision, 1);
+        assert!(!state.result_is_final);
+        assert!(!state.result_matches_current_params());
+        assert!(state.export_sizes.is_none());
+        assert!(!state.export_sizes_computing.load(Ordering::Acquire));
+        assert_ne!(
+            state.export_sizes_generation.load(Ordering::Acquire),
+            old_export_generation
+        );
+    }
+
+    #[test]
+    fn one_parameter_mutation_advances_the_revision_once() {
+        let mut state = test_state();
+        mark_result_final(&mut state);
+
+        assert!(state.modify_params(|params| {
+            params.num_points += 1;
+            params.gamma_correct = !params.gamma_correct;
+        }));
+
+        assert_eq!(state.params_revision, 1);
+        assert!(!state.result_is_final);
+        assert!(!state.result_matches_current_params());
+    }
+
+    #[test]
+    fn unchanged_parameters_leave_the_result_valid() {
+        let mut state = test_state();
+        mark_result_final(&mut state);
+        state.export_sizes = Some(ExportSizes::default());
+        state.export_sizes_computing.store(true, Ordering::Release);
+        let old_export_generation = state.export_sizes_generation.load(Ordering::Acquire);
+
+        assert!(!state.set_params(state.params.clone()));
+        assert!(!state.modify_params(|_params| {}));
+
+        assert_eq!(state.params_revision, 0);
+        assert!(state.result_is_final);
+        assert!(state.result_matches_current_params());
+        assert!(state.export_sizes.is_some());
+        assert!(state.export_sizes_computing.load(Ordering::Acquire));
+        assert_eq!(
+            state.export_sizes_generation.load(Ordering::Acquire),
+            old_export_generation
+        );
+    }
+
+    #[test]
+    fn obsolete_worker_result_is_only_a_stale_preview() {
+        let mut state = test_state();
+        mark_result_final(&mut state);
+        state.final_pass = true;
+        let captured_revision = state.params_revision;
+
+        let mut params = state.params.clone();
+        params.rng_seed = Some(7);
+        assert!(state.set_params(params));
+        assert!(!state.accept_result(
+            RgbaImage::new(2, 2),
+            Vec::new(),
+            captured_revision,
+            12,
+            true,
+        ));
+
+        assert_eq!(state.result_params_revision, captured_revision);
+        assert!(!state.result_is_final);
+        assert!(!state.can_export_result());
+        assert!(state.result_is_stale());
+        assert!(state.final_pass);
+
+        let current_revision = state.params_revision;
+        assert!(state.accept_result(RgbaImage::new(2, 2), Vec::new(), current_revision, 15, true,));
+        assert!(state.result_is_final);
+        assert!(state.can_export_result());
+        assert!(!state.final_pass);
+    }
+
+    #[test]
+    fn export_guard_requires_a_current_final_result() {
+        let mut state = test_state();
+        assert!(!state.can_export_result());
+
+        mark_result_final(&mut state);
+        assert!(state.can_export_result());
+
+        let mut params = state.params.clone();
+        params.transparent = true;
+        assert!(state.set_params(params));
+        assert!(!state.can_export_result());
+
+        // Even an obsolete worker reporting full resolution cannot reopen it.
+        state.result_is_final = true;
+        assert!(!state.can_export_result());
+    }
 }

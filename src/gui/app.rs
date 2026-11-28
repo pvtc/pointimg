@@ -4,7 +4,6 @@ use eframe::egui;
 use image::ImageReader;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use super::App;
 use super::HistoryEntry;
@@ -366,9 +365,8 @@ impl App {
         if self.computing.load(Ordering::Relaxed) {
             self.cancel.store(true, Ordering::Relaxed);
         }
-        self.last_param_change = Some(Instant::now());
+        self.on_params_changed(ctx);
         self.notify(frontend::msg::undone());
-        ctx.request_repaint();
     }
 
     /// `Ctrl+Y` (or `Ctrl+Shift+Z`): restores the next state.
@@ -390,9 +388,8 @@ impl App {
         if self.computing.load(Ordering::Relaxed) {
             self.cancel.store(true, Ordering::Relaxed);
         }
-        self.last_param_change = Some(Instant::now());
+        self.on_params_changed(ctx);
         self.notify(frontend::msg::redone());
-        ctx.request_repaint();
     }
 
     /// Resets every setting to its default. Goes through the history so it stays

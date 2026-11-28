@@ -321,13 +321,14 @@ fn riemersma(dst: &mut RgbImage, palette: &[[u8; 3]], taps: usize, decay: f64) {
             );
             dst.put_pixel(x, y, Rgb(q));
             let error = [c[0] - q[0] as f64, c[1] - q[1] as f64, c[2] - q[2] as f64];
-            // The `taps` slots that follow are all rewritten, including the head
-            // slot (it is, by the smallest weight): nothing to reset, and no
-            // borrow overlaps.
+            // The head has just been consumed. Clear it before the slot is
+            // reused, then accumulate every future share: several earlier
+            // errors can contribute to the same pending pixel.
+            queue[head] = [0.0; 3];
             for (k, weight) in weights.iter().enumerate() {
                 let slot = (head + 1 + k) % taps;
                 for channel in 0..3 {
-                    queue[slot][channel] = error[channel] * weight;
+                    queue[slot][channel] += error[channel] * weight;
                 }
             }
             head = (head + 1) % taps;
@@ -511,6 +512,80 @@ mod tests {
         }
     }
 
+    /// Independent linear-queue model of Riemersma. With `accumulate`, pending
+    /// errors are added; without it, the newest share overwrites the old bug.
+    fn riemersma_queue_reference(
+        src: &RgbImage,
+        palette: &[[u8; 3]],
+        taps: usize,
+        decay: f64,
+        accumulate: bool,
+    ) -> RgbImage {
+        let (w, h) = src.dimensions();
+        let weights = riemersma_weights(taps, decay);
+        let palette_f = palette_f32(palette);
+        let mut dst = src.clone();
+        let mut pending = vec![[0.0f64; 3]; (w * h) as usize + taps];
+        let mut scan_index = 0usize;
+        for y in 0..h {
+            let reverse = y % 2 == 1;
+            for step in 0..w {
+                let x = if reverse { w - 1 - step } else { step };
+                let p = dst.get_pixel(x, y);
+                let c = [
+                    p[0] as f64 + pending[scan_index][0],
+                    p[1] as f64 + pending[scan_index][1],
+                    p[2] as f64 + pending[scan_index][2],
+                ];
+                let q = nearest(
+                    palette,
+                    &palette_f,
+                    &[c[0] as f32, c[1] as f32, c[2] as f32],
+                );
+                dst.put_pixel(x, y, Rgb(q));
+                let error = [c[0] - q[0] as f64, c[1] - q[1] as f64, c[2] - q[2] as f64];
+                for (k, weight) in weights.iter().enumerate() {
+                    let slot = &mut pending[scan_index + 1 + k];
+                    for channel in 0..3 {
+                        let share = error[channel] * weight;
+                        if accumulate {
+                            slot[channel] += share;
+                        } else {
+                            slot[channel] = share;
+                        }
+                    }
+                }
+                scan_index += 1;
+            }
+        }
+        dst
+    }
+
+    #[test]
+    fn riemersma_accumulates_pending_queue_errors() {
+        // Irregular RGB values make successive errors overlap in the same
+        // future slots, which is exactly where overwriting and accumulation
+        // diverge.
+        let source = RgbImage::from_fn(48, 6, |x, y| {
+            let value = (x * 29 + y * 47 + x * y * 13) % 256;
+            Rgb([
+                value as u8,
+                (value * 3 + 11) as u8,
+                (255 - (value * 7) % 256) as u8,
+            ])
+        });
+        let mut actual = source.clone();
+        riemersma(&mut actual, &BICHROME, 4, RIEMERSMA_DECAY);
+        let accumulated = riemersma_queue_reference(&source, &BICHROME, 4, RIEMERSMA_DECAY, true);
+        let overwritten = riemersma_queue_reference(&source, &BICHROME, 4, RIEMERSMA_DECAY, false);
+        assert_eq!(actual.as_raw(), accumulated.as_raw());
+        assert_ne!(
+            actual.as_raw(),
+            overwritten.as_raw(),
+            "le motif doit distinguer l'accumulation de l'écrasement"
+        );
+    }
+
     #[test]
     fn riemersma_and_floyd_steinberg_differ_on_a_ramp() {
         // The two diffusions do not produce the same pattern: that is the point
@@ -542,27 +617,30 @@ mod tests {
         total / count as f32
     }
 
-    /// What the long queue brings: on a gradient, the gap between neighboring
-    /// pixels drops sharply (the "worms" of single-tap diffusion disappear),
-    /// at the price of a slightly more blurred pattern. This is the compromise
-    /// that defines Riemersma.
+    /// What the long queue brings: on a multi-tone gradient, the gap between
+    /// neighboring pixels drops (the "worms" of single-tap diffusion fade).
     ///
-    /// As measured by mutation, this is the test that checks the most things:
-    /// it fails if all error propagation is removed, if the sign of the weights
-    /// is inverted, and if the queue is denormalized, where the conservation of
-    /// the mean sees none of the three.
+    /// A two-tone ramp settles into an alternating pattern once residuals are
+    /// correctly accumulated, so eight gray levels are used to observe the
+    /// tail's smoothing rather than that intentional two-tone limit.
     #[test]
     fn riemersma_tail_smooths_the_pattern() {
+        let palette: Vec<[u8; 3]> = (0..8)
+            .map(|i| {
+                let value = (i as f32 / 7.0 * 255.0).round() as u8;
+                [value; 3]
+            })
+            .collect();
         let source = grey_ramp(160, 4);
         let mut short = source.clone();
-        riemersma(&mut short, &BICHROME, 1, RIEMERSMA_DECAY);
+        riemersma(&mut short, &palette, 1, RIEMERSMA_DECAY);
         let mut long = source.clone();
-        riemersma(&mut long, &BICHROME, RIEMERSMA_TAPS, RIEMERSMA_DECAY);
+        riemersma(&mut long, &palette, RIEMERSMA_TAPS, RIEMERSMA_DECAY);
         let (short_jump, long_jump) = (mean_local_jump(&short), mean_local_jump(&long));
-        // Measured: 65.8 against 126.7, almost a division by two.
+        // Measured with accumulated residuals: 16.3 against 10.6.
         assert!(
-            long_jump * 1.5 < short_jump,
-            "la queue longue devrait lisser nettement le motif : {long_jump} contre {short_jump}"
+            long_jump * 1.25 < short_jump,
+            "la queue longue devrait lisser le motif multi-tons : {long_jump} contre {short_jump}"
         );
     }
 

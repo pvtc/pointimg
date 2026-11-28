@@ -60,7 +60,7 @@ impl App {
         std::thread::spawn(move || {
             let sizes = measure_export_sizes(&img, transparent, bg, Some(source_size));
             if generation_counter.load(Ordering::Acquire) == generation {
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(sizes);
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, sizes));
                 computing.store(false, Ordering::Release);
                 ctx.request_repaint();
             }
@@ -74,7 +74,9 @@ impl App {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some(sizes) = taken {
+        if let Some((generation, sizes)) = taken
+            && generation == self.export_sizes_generation.load(Ordering::Acquire)
+        {
             self.export_sizes = Some(sizes.clone());
         }
         self.export_sizes.clone()

@@ -83,7 +83,8 @@ pub use util::{
 };
 
 use algorithms::{
-    compute_dots_kmeans, compute_dots_voronoi, dots_grid, dots_kmeans_progressive, dots_quadtree,
+    compute_dots_kmeans, compute_dots_kmeans_with_iterations, compute_dots_voronoi,
+    compute_dots_voronoi_with_iterations, dots_grid, dots_kmeans_progressive, dots_quadtree,
     dots_voronoi_progressive,
 };
 use halftone::{dots_halftone, dots_halftone_linear};
@@ -376,16 +377,102 @@ where
     }
 }
 
+/// Computes dots with iteration progress but without rendering an image.
+///
+/// This is the shared no-preview path for RGB, RGBA and SVG exports. In
+/// particular, an RGBA or SVG caller no longer pays for an RGB render whose
+/// pixels would immediately be discarded.
+pub fn compute_dots_with_iteration_counts<F>(
+    src: &RgbImage,
+    params: &FilterParams,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_iter: F,
+) -> Result<Vec<Dot>>
+where
+    F: FnMut(usize, usize),
+{
+    use std::sync::atomic::Ordering;
+    if params.gamma_correct {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        if is_cmyk_halftone(params) {
+            let lin = gamma::srgb_to_linear_f32_image(src);
+            let params_lin = linearized_clone(params);
+            let dots = dots_halftone_linear(&lin, &params_lin.halftone_config());
+            on_iter(1, 1);
+            return Ok(dots);
+        }
+        let lin = gamma::srgb_to_linear_image(src);
+        let params_lin = linearized_clone(params);
+        let dots_lin =
+            compute_dots_with_iteration_counts_inner(&lin, &params_lin, cancel, &mut on_iter)?;
+        return Ok(dots_to_srgb(&dots_lin));
+    }
+    compute_dots_with_iteration_counts_inner(src, params, cancel, &mut on_iter)
+}
+
+/// Working-color-space implementation. The public wrapper above handles gamma.
+fn compute_dots_with_iteration_counts_inner<F>(
+    src: &RgbImage,
+    params: &FilterParams,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut on_iter: F,
+) -> Result<Vec<Dot>>
+where
+    F: FnMut(usize, usize),
+{
+    use std::sync::atomic::Ordering;
+    let (w, h) = src.dimensions();
+    validate_params(w, h, params)?;
+
+    if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        let dots = dots_halftone(src, &params.halftone_config());
+        on_iter(1, 1);
+        return Ok(dots);
+    }
+
+    let owned_density;
+    let density: &[f32] = if params.algorithm == Algorithm::Quadtree {
+        &[]
+    } else {
+        owned_density = compute_density_map(src, params.variance_sensitivity);
+        &owned_density
+    };
+
+    match params.algorithm {
+        Algorithm::Voronoi => {
+            compute_dots_voronoi_with_iterations(src, density, params, cancel, &mut on_iter)
+        }
+        Algorithm::Kmeans => {
+            compute_dots_kmeans_with_iterations(src, density, params, cancel, &mut on_iter)
+        }
+        Algorithm::Grid | Algorithm::Quadtree => {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled());
+            }
+            let dots = match params.algorithm {
+                Algorithm::Grid => dots_grid(src, density, params),
+                Algorithm::Quadtree => dots_quadtree(src, params),
+                _ => unreachable!(),
+            };
+            on_iter(1, 1);
+            Ok(dots)
+        }
+        Algorithm::Halftone => {
+            // Validation rejects Halftone without an active mode.
+            unreachable!()
+        }
+    }
+}
+
 /// Variant of [`apply_with_progress`] that renders no intermediate preview.
 ///
-/// The callback only receives `(iteration, total)`. This is the CLI path: its
-/// callback announced progress on stderr while throwing the image away, when
-/// every Lloyd iteration cost it a `build_dots_from_seeds` (a full-pixel pass)
-/// plus a `render` (25 MB of image at 8.4 Mpx) — the dominant cost of a
-/// Voronoi run. The dots are computed once then rendered only once, like the
-/// direct `apply` path.
-///
-/// An interface that *displays* the previews keeps [`apply_with_progress`].
+/// The callback only receives `(iteration, total)`. Dots are computed once,
+/// then the final image is rendered exactly once.
 pub fn apply_with_iteration_counts<F>(
     src: &RgbImage,
     params: &FilterParams,
@@ -395,10 +482,6 @@ pub fn apply_with_iteration_counts<F>(
 where
     F: FnMut(usize, usize),
 {
-    // An active halftone has no Lloyd loop: a single pass, as in
-    // `apply_with_progress`. The guard sits outside the gamma branch, otherwise
-    // a halftone without gamma would reach the pointillist path's
-    // `unreachable!()`.
     if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
         let (rgba, dots) = apply_rgba(src, params)?;
         let rgb = DynamicImage::ImageRgba8(rgba).to_rgb8();
@@ -408,34 +491,15 @@ where
     if params.gamma_correct {
         let lin = gamma::srgb_to_linear_image(src);
         let params_lin = linearized_clone(params);
-        let total = params.iterations.max(1);
-        // The iteration callback is the only one left: the image is no longer
-        // produced, so there is nothing to re-encode for it.
-        let mut wrapped = |iter, _total, _preview: Option<&RgbImage>| {
-            on_iter(iter, total);
-        };
-        let (dst_lin, dots_lin) = apply_with_progress_inner(
-            &lin,
-            &params_lin,
-            cancel,
-            None,
-            Previews::None,
-            &mut wrapped,
-        )?;
+        let dots_lin = compute_dots_with_iteration_counts(&lin, &params_lin, cancel, &mut on_iter)?;
+        let dst_lin = render(&lin, &dots_lin, &params_lin);
         return Ok((
             gamma::linear_to_srgb_image(&dst_lin),
             dots_to_srgb(&dots_lin),
         ));
     }
-    let total = params.iterations.max(1);
-    apply_with_progress_inner(
-        src,
-        params,
-        cancel,
-        None,
-        Previews::None,
-        &mut |iter, _total, _preview: Option<&RgbImage>| on_iter(iter, total),
-    )
+    let dots = compute_dots_with_iteration_counts(src, params, cancel, &mut on_iter)?;
+    Ok((render(src, &dots, params), dots))
 }
 
 /// RGBA variant of `apply_with_iteration_counts` for a CLI export with a
@@ -461,26 +525,14 @@ where
     if params.gamma_correct {
         let lin = gamma::srgb_to_linear_image(src);
         let params_lin = linearized_clone(params);
-        let total = params.iterations.max(1);
-        let mut wrapped = |iter, _total, _preview: Option<&RgbImage>| on_iter(iter, total);
-        let (_, dots_lin) = apply_with_progress_inner(
-            &lin,
-            &params_lin,
-            cancel,
-            None,
-            Previews::None,
-            &mut wrapped,
-        )?;
+        let dots_lin = compute_dots_with_iteration_counts(&lin, &params_lin, cancel, &mut on_iter)?;
         let rgba_lin = render_rgba(&lin, &dots_lin, &params_lin);
         Ok((
             gamma::linear_to_srgba_image_rgb(&rgba_lin),
             dots_to_srgb(&dots_lin),
         ))
     } else {
-        let total = params.iterations.max(1);
-        let mut wrapped = |iter, _total, _preview: Option<&RgbImage>| on_iter(iter, total);
-        let (_, dots) =
-            apply_with_progress_inner(src, params, cancel, None, Previews::None, &mut wrapped)?;
+        let dots = compute_dots_with_iteration_counts(src, params, cancel, &mut on_iter)?;
         Ok((render_rgba(src, &dots, params), dots))
     }
 }
@@ -583,8 +635,11 @@ pub fn apply_rgba(src: &RgbImage, params: &FilterParams) -> Result<(image::RgbaI
                 Some(n_colors) => quantize_dots(&dots, n_colors.max(2)),
                 None => dots,
             };
-            let image = render_halftone(src, &dots, params);
-            return Ok((image, dots));
+            // Coverage was computed in linear light, so composite over the
+            // linearized paper and only then encode the final RGB channels.
+            // Returning the linear buffer directly made midtones far too dark.
+            let image = render_halftone(src, &dots, &params_lin);
+            return Ok((gamma::linear_to_srgba_image_rgb(&image), dots));
         }
         let lin = gamma::srgb_to_linear_image(src);
         let params_lin = linearized_clone(params);
@@ -936,6 +991,65 @@ mod tests {
                 "algo {algo:?} dimensions incorrectes"
             );
         }
+    }
+
+    #[test]
+    fn no_render_dot_path_preserves_gamma_for_svg_exports() {
+        let src = checkerboard(24, 20);
+        let cancel = AtomicBool::new(false);
+        for params in [
+            FilterParams {
+                algorithm: Algorithm::Voronoi,
+                num_points: 12,
+                iterations: 2,
+                rng_seed: Some(7),
+                gamma_correct: true,
+                ..Default::default()
+            },
+            FilterParams {
+                algorithm: Algorithm::Halftone,
+                halftone: HalftoneMode::Cmyk {
+                    angles: [15.0, 75.0, 0.0, 45.0],
+                },
+                gamma_correct: true,
+                ..Default::default()
+            },
+        ] {
+            let expected = compute_dots(&src, &params).unwrap();
+            let actual =
+                compute_dots_with_iteration_counts(&src, &params, &cancel, |_, _| {}).unwrap();
+            assert_eq!(actual.len(), expected.len(), "chemin gamma divergent");
+            for (actual, expected) in actual.iter().zip(&expected) {
+                assert_eq!(actual.x.to_bits(), expected.x.to_bits());
+                assert_eq!(actual.y.to_bits(), expected.y.to_bits());
+                assert_eq!(actual.color, expected.color);
+                assert_eq!(actual.radius.to_bits(), expected.radius.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn gamma_cmyk_halftone_reencodes_the_linear_composite() {
+        let src = solid_image(32, 32, 128, 128, 128);
+        let params = FilterParams {
+            algorithm: Algorithm::Halftone,
+            halftone: HalftoneMode::Cmyk {
+                angles: [15.0, 75.0, 0.0, 45.0],
+            },
+            halftone_frequency: 1.0,
+            gamma_correct: true,
+            ..Default::default()
+        };
+        let (actual, dots) = apply_rgba(&src, &params).unwrap();
+        let params_lin = linearized_clone(&params);
+        let linear = render_halftone(&src, &dots, &params_lin);
+        let expected = gamma::linear_to_srgba_image_rgb(&linear);
+        assert_eq!(actual.as_raw(), expected.as_raw());
+        assert_ne!(
+            linear.as_raw(),
+            expected.as_raw(),
+            "le test doit distinguer un buffer linéaire de son encodage sRGB"
+        );
     }
 
     #[test]
