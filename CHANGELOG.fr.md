@@ -21,14 +21,14 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   nécessaire ici : `egui::Id::new` → `egui::Id::unique`, renommé en amont.
   Dependabot groupe désormais les deux crates : séparées, chaque mise à jour
   laissait le lockfile incohérent et tous les contrôles `--locked` échouaient.
-- **Dépendances** : `log` 0.4.35, `moxcms` 0.9.2, `toml` 1.2.1 et `rfd` 0.18 ;
+- **Dépendances** : `log` 0.4.35, `moxcms` 0.9.2, `toml` 1.2.3, `clap` 4.6.10,
+  `anyhow` 1.0.105, `env_logger` 0.11.12, `pollster` 1.0.3 et `rfd` 0.18 ;
   GitHub Actions `checkout` v7, `upload-artifact` v7, `download-artifact` v8
   et `action-gh-release` v3 (les entrées utilisées sont inchangées). La limite
   Dependabot `github-actions` passe de 2 à 5 : à 2, plusieurs mises à jour
-  étaient silencieusement omises. Les lockfiles racine et fuzz sont aussi
-  rafraîchis aux dernières versions compatibles (48 paquets, niveau correctif :
-  `wgpu` 30.0.2, la pile gtk/glib 0.22.11, `jiff` 0.2.45, `wasm-bindgen`
-  0.2.130, …).
+  étaient silencieusement omises. Les lockfiles racine et fuzz sont rafraîchis
+  aux versions compatibles Rust 1.100 (35 puis 21 paquets), avec validation de
+  la mise à jour majeure transitive `jiff` 1.0.3.
 - **Manifeste** : `package.homepage` supprimé — Cargo 1.100 le signale comme
   redondant avec `package.repository`, et la compilation redevient sans
   warning.
