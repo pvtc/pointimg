@@ -186,6 +186,67 @@ type LoadSlot = Arc<Mutex<Option<(u64, Result<LoadedImage, String>)>>>;
 /// Slot filled by the background exporter.
 pub(crate) type SaveResultSlot = Arc<Mutex<Option<(PathBuf, bool, Result<(), String>)>>>;
 
+/// Image and numeric density maps published together by one worker.
+///
+/// Both entries carry their generation: the image can be consumed by the UI
+/// without consuming the numeric cache needed by the next filter compute.
+#[derive(Default)]
+pub(crate) struct DensitySlot {
+    result: Option<(u64, ImgGrayImage, f32)>,
+    data: Option<(u64, f32, Arc<Vec<f32>>)>,
+}
+
+impl DensitySlot {
+    pub(crate) fn clear(&mut self) {
+        self.result = None;
+        self.data = None;
+    }
+
+    /// Returns the cache only if it belongs to the current request and scale.
+    pub(crate) fn data_for(&self, generation: u64, scale: f32) -> Option<Arc<Vec<f32>>> {
+        self.data
+            .as_ref()
+            .filter(|(published, published_scale, _)| {
+                *published == generation && (*published_scale - scale).abs() < f32::EPSILON
+            })
+            .map(|(_, _, data)| Arc::clone(data))
+    }
+
+    /// Takes the display image while leaving the numeric cache available.
+    pub(crate) fn take_result(&mut self, generation: u64) -> Option<ImgGrayImage> {
+        match self.result.take() {
+            Some((published, image, _)) if published == generation => Some(image),
+            _ => None,
+        }
+    }
+
+    /// Atomically publishes both maps, rejecting obsolete workers.
+    pub(crate) fn publish(
+        &mut self,
+        generation: u64,
+        current_generation: u64,
+        image: ImgGrayImage,
+        data: Arc<Vec<f32>>,
+        scale: f32,
+    ) -> bool {
+        if generation != current_generation
+            || self
+                .result
+                .as_ref()
+                .is_some_and(|(published, _, _)| *published > generation)
+            || self
+                .data
+                .as_ref()
+                .is_some_and(|(published, _, _)| *published > generation)
+        {
+            return false;
+        }
+        self.result = Some((generation, image, scale));
+        self.data = Some((generation, scale, data));
+        true
+    }
+}
+
 /// Application state: shares the type between the `app`, `compute`,
 /// `save` and `ui` modules (one `impl App` per module for its part of logic).
 pub(crate) struct App {
@@ -213,7 +274,8 @@ pub(crate) struct App {
     // Filter result (also updated at every intermediate preview).
     // Stored in RGBA to support transparent mode (alpha channel preserved).
     // The inner `Arc` lets the export size measurement borrow the image without
-    // copying it (it weighs up to ~33 MB) — the same pattern as `density_data`.
+    // copying it (it weighs up to ~33 MB) — the same pattern as the density
+    // cache stored in `density_slot`.
     pub result: Arc<Mutex<Option<Arc<RgbaImage>>>>,
     pub result_texture: Option<egui::TextureHandle>,
     pub result_revision: Arc<AtomicU64>,
@@ -229,12 +291,9 @@ pub(crate) struct App {
     // Preview density map, computed outside the GUI thread.
     pub density_image: Option<ImgGrayImage>,
     pub density_texture: Option<egui::TextureHandle>,
-    /// Result published by the density worker, with the scale of the source it
-    /// was computed from (1.0 = full resolution).
-    pub density_result: Arc<Mutex<Option<(ImgGrayImage, f32)>>>,
-    pub density_data: Arc<Mutex<Option<Arc<Vec<f32>>>>>,
-    /// Scale of the image used by the current compute (1.0 = full resolution).
-    pub density_scale: f32,
+    /// Density image and numeric cache, published atomically with their
+    /// generation and scale (1.0 = full resolution).
+    pub density_slot: Arc<Mutex<DensitySlot>>,
 
     // Progress (iter_current, iter_total)
     pub progress: Arc<Mutex<(usize, usize)>>,
@@ -252,6 +311,8 @@ pub(crate) struct App {
     pub compute_generation: Arc<AtomicU64>,
     // Identifies the last requested density map.
     pub density_generation: Arc<AtomicU64>,
+    /// Cancels the previous density worker when a newer map is requested.
+    pub density_cancel: Arc<AtomicBool>,
 
     // Error from the compute thread
     pub compute_error: Arc<Mutex<Option<String>>>,
@@ -367,15 +428,14 @@ impl Default for App {
             last_dots: Default::default(),
             density_image: None,
             density_texture: None,
-            density_result: Default::default(),
-            density_data: Default::default(),
-            density_scale: 0.0,
+            density_slot: Default::default(),
             progress: Default::default(),
             computing: Default::default(),
             cancel: Default::default(),
             user_cancelled: false,
             compute_generation: Default::default(),
             density_generation: Default::default(),
+            density_cancel: Default::default(),
             compute_error: Default::default(),
             last_compute_ms: None,
             compute_start: None,
@@ -531,6 +591,15 @@ impl App {
     /// Is the compute in progress in full resolution?
     pub(crate) fn computes_full_resolution(&self) -> bool {
         self.quality.is_full() || self.final_pass
+    }
+
+    /// Numeric density cache for the current request and resolution.
+    pub(crate) fn density_data_for_scale(&self, scale: f32) -> Option<Arc<Vec<f32>>> {
+        let generation = self.density_generation.load(Ordering::Acquire);
+        self.density_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .data_for(generation, scale)
     }
 
     /// Source image used for a compute, downsampled in quick mode.

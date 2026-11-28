@@ -268,13 +268,15 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts
+          merge-multiple: true
 
       - name: Generate checksums
         run: |
-          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 \
+          cd artifacts
+          find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -printf '%f\0' \
             | sort -z \
-            | xargs -0 sha256sum > SHA256SUMS
-          sha256sum -c SHA256SUMS
+            | xargs -0 sha256sum > ../SHA256SUMS
+          sha256sum -c ../SHA256SUMS
 
       # Signed build provenance: users can verify that an artifact was built
       # by this workflow from this repository, without trusting the release

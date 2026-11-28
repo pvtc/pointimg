@@ -10,7 +10,8 @@
 
 use crate::filter::{self, FilterParams};
 use image::{RgbImage, RgbaImage};
-use std::io::Cursor;
+use std::fs::{File, OpenOptions};
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -861,8 +862,91 @@ pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// An exclusively created temporary file, removed on drop unless committed.
+///
+/// Keeping the descriptor open lets byte/text writes avoid reopening the path.
+/// It also makes cleanup uniform for write, permission and rename failures.
+struct TemporaryFile {
+    path: PathBuf,
+    file: Option<File>,
+    remove_on_drop: bool,
+}
+
+impl TemporaryFile {
+    fn create(path: PathBuf) -> std::io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(&path)?;
+        Ok(Self {
+            path,
+            file: Some(file),
+            remove_on_drop: true,
+        })
+    }
+
+    fn file_mut(&mut self) -> &mut File {
+        self.file.as_mut().expect("temporary file still open")
+    }
+
+    fn commit(
+        mut self,
+        target: &Path,
+        permissions: Option<std::fs::Permissions>,
+    ) -> std::io::Result<()> {
+        self.file_mut().flush()?;
+        if let Some(permissions) = permissions {
+            self.file
+                .as_ref()
+                .expect("temporary file still open")
+                .set_permissions(permissions)?;
+        }
+        // Close before MoveFileExW on Windows; rename does not need the handle.
+        drop(self.file.take());
+        replace_file(&self.path, target)?;
+        // Do not let Drop remove a path another process may have recreated.
+        self.remove_on_drop = false;
+        Ok(())
+    }
+}
+
+impl Drop for TemporaryFile {
+    fn drop(&mut self) {
+        if self.remove_on_drop {
+            // Windows cannot unlink an open file, so close it before cleanup.
+            drop(self.file.take());
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Unix permissions of an existing destination, captured before replacement.
+/// Other platforms keep the default permissions of a newly created file.
+fn destination_permissions(path: &Path) -> Option<std::fs::Permissions> {
+    #[cfg(unix)]
+    {
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| metadata.permissions())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Writes to a temporary file, then replaces the target atomically.
-/// The temporary file is deleted in case of failure, in both phases.
+///
+/// The temporary is created with `create_new` (and `O_NOFOLLOW` on Unix), so
+/// an existing file or symlink is an error rather than something to truncate.
+/// New Unix temporaries start at mode 0600; an existing destination's Unix
+/// permissions are restored before rename. RAII cleanup covers every failure.
 ///
 /// The skeleton used to be copied three times (image, bytes, text). The
 /// copies differed by the type of error they return — `image::ImageError`
@@ -877,7 +961,7 @@ fn atomic_write<E, F>(
     on_rename_error: fn(std::io::Error) -> E,
 ) -> Result<(), E>
 where
-    F: FnOnce(&Path) -> Result<(), E>,
+    F: FnOnce(&Path, &mut File) -> Result<(), E>,
 {
     // All the save entry points (CLI and both GUIs) go through here: creating
     // the parent here means `-o "out/{stem}.png"` works even when `out/`
@@ -889,38 +973,66 @@ where
         return Err(on_rename_error(error));
     }
     let tmp = temporary_path(path);
-    if let Err(error) = write(&tmp) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
-    }
-    if let Err(error) = replace_file(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(on_rename_error(error));
-    }
-    Ok(())
+    atomic_write_at(path, &tmp, write, on_rename_error)
+}
+
+/// Transaction with an explicit temporary path, also used to test collisions.
+fn atomic_write_at<E, F>(
+    path: &Path,
+    temporary: &Path,
+    write: F,
+    on_rename_error: fn(std::io::Error) -> E,
+) -> Result<(), E>
+where
+    F: FnOnce(&Path, &mut File) -> Result<(), E>,
+{
+    let permissions = destination_permissions(path);
+    let mut tmp = TemporaryFile::create(temporary.to_path_buf()).map_err(on_rename_error)?;
+    let file = tmp.file.as_mut().expect("temporary file still open");
+    write(&tmp.path, file)?;
+    tmp.commit(path, permissions).map_err(on_rename_error)
+}
+
+/// Writes an image through the exclusively opened temporary descriptor.
+///
+/// This is the secure variant for encoders that accept `Write + Seek`: no path
+/// is reopened between temporary creation and commit.
+pub fn atomic_image_save_to<F>(path: &Path, save: F) -> image::ImageResult<()>
+where
+    F: FnOnce(&mut File) -> image::ImageResult<()>,
+{
+    atomic_write(path, |_, file| save(file), image::ImageError::IoError)
 }
 
 /// Writes an image via a temporary file then an atomic replacement.
 /// The temporary file is deleted in case of error.
+///
+/// The callback receives a path for compatibility with path-only image
+/// encoders. Prefer [`atomic_image_save_to`] or [`atomic_bytes_write`] when
+/// possible, because they retain the exclusively opened descriptor.
 pub fn atomic_image_save<F>(path: &Path, save: F) -> image::ImageResult<()>
 where
     F: FnOnce(&Path) -> image::ImageResult<()>,
 {
-    atomic_write(path, save, image::ImageError::IoError)
+    atomic_write(path, |tmp, _| save(tmp), image::ImageError::IoError)
 }
 
 /// Writes bytes via a temporary file then an atomic replacement.
 pub fn atomic_bytes_write(path: &Path, bytes: &[u8]) -> image::ImageResult<()> {
     atomic_write(
         path,
-        |tmp| std::fs::write(tmp, bytes).map_err(image::ImageError::IoError),
+        |_, file| file.write_all(bytes).map_err(image::ImageError::IoError),
         image::ImageError::IoError,
     )
 }
 
 /// Writes text via a temporary file then an atomic replacement.
 pub fn atomic_text_write(path: &Path, contents: &str) -> std::io::Result<()> {
-    atomic_write(path, |tmp| std::fs::write(tmp, contents), |error| error)
+    atomic_write(
+        path,
+        |_, file| file.write_all(contents.as_bytes()),
+        |error| error,
+    )
 }
 
 // ─── High-level export ───────────────────────────────────────────────────────
@@ -1578,20 +1690,108 @@ mod tests {
         atomic_text_write(&cible, "au revoir").expect("réécriture");
         assert_eq!(std::fs::read_to_string(&cible).unwrap(), "au revoir");
 
-        // Write failure: `write` fails, so nothing must remain.
+        // Write failure after a partial write: the exact temporary must go,
+        // and the previous destination must remain untouched.
         let vide = dir.join("vide.bin");
-        let echec: image::ImageResult<()> = atomic_write(
+        let tmp = dir.join("ecriture-ratee.tmp");
+        let echec: image::ImageResult<()> = atomic_write_at(
             &vide,
-            |_| Err(image::ImageError::IoError(std::io::Error::other("refusé"))),
+            &tmp,
+            |_, file| {
+                file.write_all(b"partiel")
+                    .map_err(image::ImageError::IoError)?;
+                Err(image::ImageError::IoError(std::io::Error::other("refusé")))
+            },
             image::ImageError::IoError,
         );
         assert!(echec.is_err());
+        assert!(!tmp.exists(), "le temporaire partiel doit être supprimé");
+        assert!(!vide.exists(), "une écriture échouée ne crée pas la cible");
         assert_eq!(
             std::fs::read_dir(&dir).unwrap().count(),
             1,
             "un temporaire d'un échec doit être supprimé"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_text_write_preserve_les_permissions_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("prive.txt");
+        std::fs::write(&cible, "avant").unwrap();
+        std::fs::set_permissions(&cible, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        atomic_text_write(&cible, "après").expect("réécriture");
+
+        assert_eq!(std::fs::read_to_string(&cible).unwrap(), "après");
+        assert_eq!(
+            std::fs::metadata(&cible).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "le remplacement ne doit pas élargir les permissions"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_text_write_cree_un_nouveau_fichier_en_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("nouveau.txt");
+
+        atomic_text_write(&cible, "contenu").expect("écriture");
+
+        assert_eq!(
+            std::fs::metadata(&cible).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "un nouveau fichier doit rester privé"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_refuse_un_symlink_temporaire_preplante() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cible = dir.path().join("texte.txt");
+        let victime = dir.path().join("victime.txt");
+        let tmp = dir.path().join(".texte.txt.pointimg.tmp.txt");
+        std::fs::write(&victime, "secret").unwrap();
+        symlink(&victime, &tmp).unwrap();
+        let mut callback_called = false;
+
+        let result: std::io::Result<()> = atomic_write_at(
+            &cible,
+            &tmp,
+            |temporary, _| {
+                callback_called = true;
+                // Mimic an encoder reopening its path: a pre-planted link must
+                // never reach this callback, let alone be followed by it.
+                std::fs::write(temporary, "attaque")?;
+                Ok(())
+            },
+            |error| error,
+        );
+
+        assert_eq!(
+            result.unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(!callback_called, "un temporaire existant doit être refusé");
+        assert_eq!(std::fs::read_to_string(&victime).unwrap(), "secret");
+        assert!(
+            std::fs::symlink_metadata(&tmp)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "un échec de création ne doit pas supprimer le lien préexistant"
+        );
+        assert!(!cible.exists(), "la cible ne doit pas être remplacée");
     }
 
     /// An export path may point into a folder that does not exist yet: the

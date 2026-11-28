@@ -387,10 +387,12 @@ visible entre les points même dans les zones creuses.
 
 **Complexité :** O(W×H)
 
-1. Diviser l'image en cellules carrées de taille `cell = W / cols`.
+1. Diviser l'image en cellules de taille `cell = W / cols` ; la dernière colonne
+   absorbe le reste horizontal et `ceil(H / cell)` lignes couvrent le bord bas.
 2. Pour chaque cellule : calculer la couleur moyenne et la densité moyenne.
-3. Émettre un point au centre de la cellule.
-4. Rayon plafonné à `cell/2 × 0.8` (80% de la demi-cellule).
+3. Émettre un point au centre. Avec rotation, générer la grille sur la boîte du
+   canvas pivoté pour ne pas perdre les cellules de bord et de coin.
+4. Rayon plafonné progressivement par `cell/2 × (1 - grid_gap)`.
 
 **Caractéristique :** distribution spatiale fixe et régulière. Seul le rayon varie.
 Rapide, utile comme référence.
@@ -610,9 +612,15 @@ les écritures atomiques, l'export et les presets) :
   une passe `final_pass` en pleine résolution est déclenchée. Le résultat
   n'est `result_is_final` qu'à l'arrivée de cette passe : l'export et la
   sauvegarde SVG restent désactivés tant qu'il est obsolète.
-- **Density map indexée par l'échelle** : `State.density_scale` memorize
-  l'échelle du cache ; une density map calculée en ½ n'est pas réutilisée par
-  une passe pleine résolution (les tailles ne correspondent pas).
+- **Opérations longues hors du thread UI** : décodage ICC, density map, encodage
+  PNG/WebP et génération SVG tournent dans des workers. Les publications egui
+  vérifient leur génération sous le verrou du slot ; GTK la vérifie à la
+  consommation du canal. RGBA/Halftone et density map propagent aussi un jeton
+  d'annulation.
+- **Density map indexée par l'échelle** : `State.density_scale` mémorise l'échelle
+  du cache ; une carte calculée en ½ n'est pas réutilisée par une passe pleine
+  résolution. GTK regroupe les ticks de variance dans le debounce commun et
+  sous-échantillonne dans le worker, jamais sur le thread UI.
 - **Presets intégrés** : `filter::builtin_presets()` est dans la bibliothèque
   (testée : chaque preset passe `validate_params` et l'aller-retour TOML).
   Les deux interfaces proposent la liste en plus des fichiers TOML.
@@ -699,7 +707,8 @@ State (Rc<RefCell<..>>) + Widgets    filter::apply_with_progress(…, publish)
 
 - `State` est fondé sur un **compteur de génération** : un worker obsolète ne
   publie jamais (`is_current`), que ce soit pour un résultat, une progression
-  ou une erreur.
+  ou une erreur. Stop efface aussi les timers debounce/finalisation et interdit
+  la publication tardive.
 - Toute écriture d'état par un callback GTK relâche son `borrow` **avant** de
   toucher un widget : les setters GTK émettent des signaux synchrones dont les
   handlers rappellent `state.borrow()` (panic « already mutably borrowed »).

@@ -135,6 +135,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   profiles are rejected for BMP/GIF/AVIF before conversion, Windows replacement
   no longer unlinks the destination before renaming, and RGBA/SVG paths no longer
   render an RGB image only to discard it.
+- **Grid and canvas edges**: partial cells are now rendered, including on very
+  thin images, and the rotated lattice covers the edges instead of leaving bare
+  regions.
+- **Rendering quality**: halftone radii stay bounded and increase with ink
+  coverage, palette k-means reseeds empty clusters, anti-aliasing no longer skips
+  fine shapes, and Quadtree density follows local contrast.
+- **Gray ICC profiles**: 8- and 16-bit Luma/LumaAlpha images now use the
+  Gray/GrayAlpha layouts before conversion to the RGB/RGBA pipeline.
+- **Interactive workers**: egui publication is generation-guarded under its slot
+  lock, GTK density work is debounced and cancellable, and RGBA/Halftone carries
+  the cancellation token through placement, rendering and dithering.
+- **Writes and releases**: temporaries are exclusive mode-0600 files with
+  `O_NOFOLLOW`, Unix destination permissions are preserved, CLI encoders write
+  through the open descriptor, and `SHA256SUMS` uses the flat published names.
 - **"density map invalide" in the GUIs**: GTK labelled a density map computed
   on a full-resolution final pass with the preview scale, so the next compute
   could reuse a map of the wrong size. The scale is now computed by a single

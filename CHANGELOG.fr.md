@@ -144,6 +144,20 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   ICC explicite est refusé pour BMP/GIF/AVIF avant toute conversion, le
   remplacement Windows ne supprime plus la cible avant renommage, et les chemins
   RGBA/SVG ne rendent plus une image RGB destinée à être jetée.
+- **Grid et bords du canvas** : les cellules partielles sont désormais rendues,
+  y compris sur les images très fines, et la grille pivotée couvre les bords au
+  lieu de laisser des zones vides.
+- **Qualité du rendu** : les rayons halftone restent bornés et croissants avec
+  l'encre, le k-means de palette réinitialise les clusters vides, l'anti-aliasing
+  ne rate plus les formes fines et le Quadtree utilise bien le contraste local.
+- **Profils ICC gris** : les images Luma/LumaAlpha 8 et 16 bits utilisent les
+  layouts Gray/GrayAlpha avant conversion vers le pipeline RGB/RGBA.
+- **Workers interactifs** : les publications egui sont protégées par génération
+  sous verrou, la density map GTK est débouncée et annulable, et RGBA/Halftone
+  propage le jeton d'annulation jusqu'au rendu et au dithering.
+- **Écritures et releases** : temporaires exclusifs en 0600 avec `O_NOFOLLOW`,
+  permissions Unix de la cible préservées, encodeurs CLI écrivant dans le
+  descripteur ouvert, et `SHA256SUMS` généré avec les noms plats publiés.
 - **« density map invalide » dans les interfaces** : GTK étiquetait avec
   l'échelle de l'aperçu une carte de densité calculée sur l'image pleine
   résolution d'un passage final ; le calcul suivant pouvait donc réutiliser

@@ -128,17 +128,29 @@ pub(crate) fn dots_quadtree(src: &RgbImage, params: &FilterParams) -> Vec<Dot> {
     );
 
     // Cell size is not bounded by the neighbour spacing: a dot emitted by a
-    // small, detailed cell could be enlarged (the cell ratio was read as a
-    // density) until it covered several other cells. A generous *soft* cap —
-    // six times the half-nearest-neighbour distance, against 0.8× in Voronoi —
-    // leaves ordinary dots virtually unchanged and only compresses the
-    // pathological ones, so the presets keep their overall look.
+    // small, detailed cell could still be enlarged until it covered several
+    // other cells. A generous *soft* cap — six times the half-nearest-neighbour
+    // distance, against 0.8× in Voronoi — leaves ordinary dots virtually
+    // unchanged and only compresses the pathological ones, so the presets keep
+    // their overall look.
     let centers: Vec<(f32, f32)> = dots.iter().map(|d| (d.x, d.y)).collect();
     let caps = nearest_neighbor_radii(&centers);
     for (dot, cap) in dots.iter_mut().zip(caps) {
         dot.radius = soft_cap_radius(dot.radius, cap * 6.0);
     }
     dots
+}
+
+/// Maps a leaf's RGB variance onto the density contract (0 = uniform,
+/// 1 = detailed). The subdivision threshold is the natural contrast scale:
+/// leaves below it retain their measured detail, while high-contrast leaves
+/// created only because `min_cell` was reached saturate at one.
+#[inline]
+fn normalized_local_density(variance: f32, threshold: f32) -> f32 {
+    if !variance.is_finite() || variance <= 0.0 || !threshold.is_finite() || threshold <= 0.0 {
+        return 0.0;
+    }
+    (variance / threshold).sqrt().clamp(0.0, 1.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -168,19 +180,14 @@ fn subdivide(
         (sums[2] / n) as u8,
     ];
 
-    if w == 1
-        || h == 1
-        || {
-            let (var_num, var_n) = ii.rect_var_num(x, y, w, h, &avg);
-            let variance = var_num as f32 / var_n as f32;
-            variance < threshold
-        }
-        || w <= min_cell
-        || h <= min_cell
-    {
+    let (var_num, var_n) = ii.rect_var_num(x, y, w, h, &avg);
+    let variance = var_num as f32 / var_n as f32;
+    if w == 1 || h == 1 || variance < threshold || w <= min_cell || h <= min_cell {
         let lum = luminance(avg[0], avg[1], avg[2]);
-        let cell_ratio = (w.min(h) as f32) / img_min;
-        let local_density = cell_ratio.min(1.0);
+        // Density describes contrast, not cell size. A small cell in a detailed
+        // region must not receive the uniform-area boost simply because its
+        // dimensions are a small fraction of the canvas.
+        let local_density = normalized_local_density(variance, threshold);
         dots.push(Dot {
             x: x as f32 + w as f32 / 2.0,
             y: y as f32 + h as f32 / 2.0,
@@ -227,5 +234,66 @@ fn subdivide(
             params,
             dots,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::filter::params::Algorithm;
+    use image::{Rgb, RgbImage};
+
+    #[test]
+    fn density_tracks_local_contrast_instead_of_cell_size() {
+        let src = RgbImage::from_fn(64, 64, |x, _| {
+            if x < 32 {
+                if x % 2 == 0 {
+                    Rgb([0, 0, 0])
+                } else {
+                    Rgb([255, 255, 255])
+                }
+            } else {
+                Rgb([128, 128, 128])
+            }
+        });
+        let ii = IntegralImage::build(&src);
+        let threshold = 352.0;
+        let density_of = |x, y, w, h| {
+            let (sums, n) = ii.rect_sums(x, y, w, h);
+            let avg = [
+                (sums[0] / n) as u8,
+                (sums[1] / n) as u8,
+                (sums[2] / n) as u8,
+            ];
+            let (var_num, var_n) = ii.rect_var_num(x, y, w, h, &avg);
+            normalized_local_density(var_num as f32 / var_n as f32, threshold)
+        };
+
+        // Equal-sized leaves: the checkerboard is detailed, the gray zone is
+        // uniform, and both have the same mean luminance.
+        let detailed = density_of(0, 0, 16, 16);
+        let uniform = density_of(32, 0, 16, 16);
+        assert_eq!(uniform, 0.0);
+        assert!(detailed > 0.9, "zone détaillée sous-estimée : {detailed}");
+
+        let params = FilterParams {
+            algorithm: Algorithm::Quadtree,
+            ..FilterParams::default()
+        };
+        let detailed_radius = radius_for_dot(luminance(128, 128, 128), detailed, 64.0, &params);
+        let uniform_radius = radius_for_dot(luminance(128, 128, 128), uniform, 64.0, &params);
+        assert!(
+            uniform_radius > detailed_radius,
+            "le boost uniforme ne doit pas s'appliquer à la zone détaillée"
+        );
+    }
+
+    #[test]
+    fn normalized_density_is_bounded_and_monotone() {
+        assert_eq!(normalized_local_density(0.0, 100.0), 0.0);
+        assert_eq!(normalized_local_density(25.0, 100.0), 0.5);
+        assert_eq!(normalized_local_density(100.0, 100.0), 1.0);
+        assert_eq!(normalized_local_density(10_000.0, 100.0), 1.0);
+        assert_eq!(normalized_local_density(f32::NAN, 100.0), 0.0);
     }
 }

@@ -31,7 +31,8 @@ mod svg;
 mod util;
 
 pub use density::{
-    compute_density_image, compute_density_map, compute_density_map_cpu, density_to_image,
+    compute_density_image, compute_density_map, compute_density_map_cpu,
+    compute_density_map_with_cancel, density_to_image,
 };
 pub use dither::Dithering;
 pub use halftone::{HalftoneMode, Screening};
@@ -87,8 +88,11 @@ use algorithms::{
     compute_dots_voronoi_with_iterations, dots_grid, dots_kmeans_progressive, dots_quadtree,
     dots_voronoi_progressive,
 };
-use halftone::{dots_halftone, dots_halftone_linear};
-use render::{quantize_dots, render};
+use halftone::{
+    dots_halftone, dots_halftone_linear, dots_halftone_linear_with_cancel,
+    dots_halftone_with_cancel,
+};
+use render::{quantize_dots, render, render_halftone_with_cancel, render_rgba_with_cancel};
 
 use image::{DynamicImage, RgbImage};
 
@@ -253,12 +257,21 @@ fn compute_dots_inner(src: &RgbImage, params: &FilterParams) -> Result<Vec<Dot>>
 }
 
 fn apply_rgba_inner(src: &RgbImage, params: &FilterParams) -> Result<(image::RgbaImage, Vec<Dot>)> {
+    let never_cancel = std::sync::atomic::AtomicBool::new(false);
+    apply_rgba_inner_with_cancel(src, params, &never_cancel)
+}
+
+fn apply_rgba_inner_with_cancel(
+    src: &RgbImage,
+    params: &FilterParams,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(image::RgbaImage, Vec<Dot>)> {
     // Halftone: dedicated pipeline (multiply composite, ink-over-ink).
     if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
         let (w, h) = src.dimensions();
         validate_params(w, h, params)?;
         let cfg = params.halftone_config();
-        let dots = dots_halftone(src, &cfg);
+        let dots = dots_halftone_with_cancel(src, &cfg, cancel)?;
         // The SVG path quantizes the ink colors when a palette is requested
         // (see `svg::render_svg_from_dots`). Apply the very same helper here so
         // raster and SVG agree — dithering stays a raster-only post-pass and
@@ -267,11 +280,11 @@ fn apply_rgba_inner(src: &RgbImage, params: &FilterParams) -> Result<(image::Rgb
             Some(n_colors) => quantize_dots(&dots, n_colors.max(2)),
             None => dots,
         };
-        let img = render_halftone(src, &dots, params);
+        let img = render_halftone_with_cancel(src, &dots, params, cancel)?;
         return Ok((img, dots));
     }
-    let dots = compute_dots_inner(src, params)?;
-    let img = render_rgba(src, &dots, params);
+    let dots = compute_dots_with_iteration_counts(src, params, cancel, &mut |_, _| {})?;
+    let img = render_rgba_with_cancel(src, &dots, params, cancel)?;
     Ok((img, dots))
 }
 
@@ -323,13 +336,10 @@ where
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        if params.gamma_correct {
-            let (rgba, dots) = apply_rgba(src, params)?;
-            let rgb = DynamicImage::ImageRgba8(rgba).to_rgb8();
-            on_progress(1, 1, &rgb);
-            return Ok((rgb, dots));
+        let (rgba, dots) = apply_rgba_with_cancel(src, params, cancel)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
         }
-        let (rgba, dots) = apply_rgba_inner(src, params)?;
         let rgb = DynamicImage::ImageRgba8(rgba).to_rgb8();
         on_progress(1, 1, &rgb);
         return Ok((rgb, dots));
@@ -399,7 +409,8 @@ where
         if is_cmyk_halftone(params) {
             let lin = gamma::srgb_to_linear_f32_image(src);
             let params_lin = linearized_clone(params);
-            let dots = dots_halftone_linear(&lin, &params_lin.halftone_config());
+            let dots =
+                dots_halftone_linear_with_cancel(&lin, &params_lin.halftone_config(), cancel)?;
             on_iter(1, 1);
             return Ok(dots);
         }
@@ -483,7 +494,7 @@ where
     F: FnMut(usize, usize),
 {
     if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
-        let (rgba, dots) = apply_rgba(src, params)?;
+        let (rgba, dots) = apply_rgba_with_cancel(src, params, cancel)?;
         let rgb = DynamicImage::ImageRgba8(rgba).to_rgb8();
         on_iter(1, 1);
         return Ok((rgb, dots));
@@ -518,7 +529,7 @@ where
     F: FnMut(usize, usize),
 {
     if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
-        let result = apply_rgba(src, params)?;
+        let result = apply_rgba_with_cancel(src, params, cancel)?;
         on_iter(1, 1);
         return Ok(result);
     }
@@ -526,14 +537,14 @@ where
         let lin = gamma::srgb_to_linear_image(src);
         let params_lin = linearized_clone(params);
         let dots_lin = compute_dots_with_iteration_counts(&lin, &params_lin, cancel, &mut on_iter)?;
-        let rgba_lin = render_rgba(&lin, &dots_lin, &params_lin);
+        let rgba_lin = render_rgba_with_cancel(&lin, &dots_lin, &params_lin, cancel)?;
         Ok((
             gamma::linear_to_srgba_image_rgb(&rgba_lin),
             dots_to_srgb(&dots_lin),
         ))
     } else {
         let dots = compute_dots_with_iteration_counts(src, params, cancel, &mut on_iter)?;
-        Ok((render_rgba(src, &dots, params), dots))
+        Ok((render_rgba_with_cancel(src, &dots, params, cancel)?, dots))
     }
 }
 
@@ -625,11 +636,31 @@ pub fn apply(src: &RgbImage, params: &FilterParams) -> Result<RgbImage> {
 /// then re-encodes the RGB channels of the RGBA buffer (alpha unchanged) to
 /// sRGB.
 pub fn apply_rgba(src: &RgbImage, params: &FilterParams) -> Result<(image::RgbaImage, Vec<Dot>)> {
+    let never_cancel = std::sync::atomic::AtomicBool::new(false);
+    apply_rgba_with_cancel(src, params, &never_cancel)
+}
+
+/// Applies the RGBA pipeline while honoring a cooperative cancellation token.
+///
+/// Cancellation is checked during dot placement, raster bands, halftone rows and
+/// dithering. A cancelled call returns [`Cancelled`] and publishes no result.
+pub fn apply_rgba_with_cancel(
+    src: &RgbImage,
+    params: &FilterParams,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(image::RgbaImage, Vec<Dot>)> {
+    use std::sync::atomic::Ordering;
+    let (w, h) = src.dimensions();
+    validate_params(w, h, params)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
     if params.gamma_correct {
         if is_cmyk_halftone(params) {
             let lin = gamma::srgb_to_linear_f32_image(src);
             let params_lin = linearized_clone(params);
-            let dots = dots_halftone_linear(&lin, &params_lin.halftone_config());
+            let dots =
+                dots_halftone_linear_with_cancel(&lin, &params_lin.halftone_config(), cancel)?;
             // Same palette rule as the non-gamma raster path and the SVG path.
             let dots = match params.palette_size {
                 Some(n_colors) => quantize_dots(&dots, n_colors.max(2)),
@@ -638,18 +669,18 @@ pub fn apply_rgba(src: &RgbImage, params: &FilterParams) -> Result<(image::RgbaI
             // Coverage was computed in linear light, so composite over the
             // linearized paper and only then encode the final RGB channels.
             // Returning the linear buffer directly made midtones far too dark.
-            let image = render_halftone(src, &dots, &params_lin);
+            let image = render_halftone_with_cancel(src, &dots, &params_lin, cancel)?;
             return Ok((gamma::linear_to_srgba_image_rgb(&image), dots));
         }
         let lin = gamma::srgb_to_linear_image(src);
         let params_lin = linearized_clone(params);
-        let (dst_lin, dots_lin) = apply_rgba_inner(&lin, &params_lin)?;
+        let (dst_lin, dots_lin) = apply_rgba_inner_with_cancel(&lin, &params_lin, cancel)?;
         Ok((
             gamma::linear_to_srgba_image_rgb(&dst_lin),
             dots_to_srgb(&dots_lin),
         ))
     } else {
-        apply_rgba_inner(src, params)
+        apply_rgba_inner_with_cancel(src, params, cancel)
     }
 }
 
@@ -1025,6 +1056,31 @@ mod tests {
                 assert_eq!(actual.color, expected.color);
                 assert_eq!(actual.radius.to_bits(), expected.radius.to_bits());
             }
+        }
+    }
+
+    #[test]
+    fn rgba_pipeline_honors_a_cancellation_token() {
+        let src = solid_image(16, 16, 128, 128, 128);
+        let cancel = AtomicBool::new(true);
+        for params in [
+            FilterParams {
+                algorithm: Algorithm::Grid,
+                cols: 4,
+                transparent: true,
+                ..Default::default()
+            },
+            FilterParams {
+                algorithm: Algorithm::Halftone,
+                halftone: HalftoneMode::Cmyk {
+                    angles: [15.0, 75.0, 0.0, 45.0],
+                },
+                gamma_correct: true,
+                ..Default::default()
+            },
+        ] {
+            let error = apply_rgba_with_cancel(&src, &params, &cancel).unwrap_err();
+            assert!(is_cancelled(&error), "annulation ignorée : {params:?}");
         }
     }
 

@@ -10,7 +10,7 @@ msgstr ""
 "Language: en\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: src/gui/ui.rs:1321
+#: src/gui/ui.rs:1319
 msgid "(sélectionnez CMJN ou Dominant)"
 msgstr "(select CMYK or Dominant)"
 
@@ -42,7 +42,7 @@ msgstr "--polygon-sides only applies to --shape polygon"
 msgid "--preview invalide"
 msgstr "--preview invalid"
 
-#: src/gui/ui.rs:963
+#: src/gui/ui.rs:961
 msgid "0 = répartition uniforme · 1 = détail maximal"
 msgstr "0 = uniform distribution · 1 = maximum detail"
 
@@ -88,7 +88,7 @@ msgstr "`dominant-N`: N must be ≥ 2, got {n}"
 
 #: src/gtk/controls.rs:1193
 #: src/gtk/shortcuts.rs:73
-#: src/gui/ui.rs:1467
+#: src/gui/ui.rs:1465
 msgid "Affichage"
 msgstr "Display"
 
@@ -100,16 +100,16 @@ msgstr "Show settings"
 msgid "Agrandit les points dans les zones sans détail. 1 = aucun agrandissement, 2.5 = réglage par défaut."
 msgstr "Enlarges points in areas without detail. 1 = no enlargement, 2.5 = default setting."
 
-#: src/gui/ui.rs:1014
+#: src/gui/ui.rs:1012
 msgid "Agrandit les points dans les zones sans détail. 1 = aucun agrandissement."
 msgstr "Enlarges points in areas without detail. 1 = no enlargement."
 
-#: src/gui/ui.rs:743
+#: src/gui/ui.rs:741
 msgid "Agrandit les textes, les espacements et la hauteur des widgets. 100 % = confortable."
 msgstr "Enlarges texts, spacing and widget height. 100% = comfortable."
 
 #: src/gtk/controls.rs:911
-#: src/gui/ui.rs:1480
+#: src/gui/ui.rs:1478
 msgid "Ajuster"
 msgstr "Fit"
 
@@ -119,7 +119,7 @@ msgstr "Adjust point enlargement in areas without detail"
 
 #: src/gtk/controls.rs:912
 #: src/gtk/preview.rs:287
-#: src/gui/ui.rs:1481
+#: src/gui/ui.rs:1479
 msgid "Ajuster l'aperçu à la fenêtre (0)"
 msgstr "Fit preview to window (0)"
 
@@ -139,21 +139,21 @@ msgstr "Fit to window"
 #: src/gtk/controls.rs:1018
 #: src/gtk/controls.rs:1142
 #: src/gtk/controls.rs:586
-#: src/gui/ui.rs:689
+#: src/gui/ui.rs:687
 msgid "Algorithme"
 msgstr "Algorithm"
 
-#: src/frontend.rs:688
+#: src/frontend.rs:689
 msgid "Algorithme : {} → {}"
 msgstr "Algorithm: {} → {}"
 
 #: src/gtk/controls.rs:855
-#: src/gui/ui.rs:1155
+#: src/gui/ui.rs:1153
 msgid "Alpha conservé à l'export PNG/WebP/TIFF"
 msgstr "Alpha preserved on PNG/WebP/TIFF export"
 
 #: src/gtk/controls.rs:734
-#: src/gui/ui.rs:1329
+#: src/gui/ui.rs:1327
 msgid "AM (grille)"
 msgstr "AM (grid)"
 
@@ -162,12 +162,12 @@ msgid "AM : la taille du dot code l'encre. FM : c'est la densité qui la code."
 msgstr "AM: dot size encodes ink. FM: density encodes it."
 
 #: src/gtk/controls.rs:797
-#: src/gui/ui.rs:2298
+#: src/gui/ui.rs:2296
 msgid "Angle"
 msgstr "Angle"
 
 #: src/gtk/controls.rs:720
-#: src/gui/ui.rs:1305
+#: src/gui/ui.rs:1303
 msgid "Angle de base"
 msgstr "Base angle"
 
@@ -179,16 +179,16 @@ msgstr "Grid angle"
 msgid "Angle de la première trame ; les suivantes sont réparties régulièrement pour éviter le moiré."
 msgstr "Angle of the first screen; subsequent ones are evenly distributed to avoid moiré."
 
-#: src/gui/ui.rs:1036
+#: src/gui/ui.rs:1034
 msgid "Angle grille"
 msgstr "Grid angle"
 
-#: src/gui/ui.rs:1313
+#: src/gui/ui.rs:1311
 msgid "Angles C/M/Y/K : {:.0}° / {:.0}° / {:.0}° / {:.0}°"
 msgstr "C/M/Y/K angles: {:.0}° / {:.0}° / {:.0}° / {:.0}°"
 
-#: src/gtk/actions.rs:94
-#: src/gui/app.rs:222
+#: src/gtk/actions.rs:131
+#: src/gui/app.rs:223
 #: src/gui/palette.rs:97
 msgid "Annulation…"
 msgstr "Canceling…"
@@ -196,7 +196,7 @@ msgstr "Canceling…"
 #: src/gtk/confirm.rs:61
 #: src/gtk/controls.rs:466
 #: src/gtk/controls.rs:559
-#: src/gui/ui.rs:591
+#: src/gui/ui.rs:589
 msgid "Annuler"
 msgstr "Cancel"
 
@@ -204,7 +204,7 @@ msgstr "Cancel"
 msgid "Annuler / Rétablir"
 msgstr "Undo / Redo"
 
-#: src/gui/ui.rs:585
+#: src/gui/ui.rs:583
 msgid "Annuler : {} (Ctrl+Z)"
 msgstr "Undo: {} (Ctrl+Z)"
 
@@ -225,15 +225,15 @@ msgstr "Cancel computation"
 msgid "Annuler le calcul en cours"
 msgstr "Cancel current computation"
 
-#: src/gtk/actions.rs:874
+#: src/gtk/actions.rs:981
 msgid "Annulé"
 msgstr "Canceled"
 
-#: src/frontend.rs:449
+#: src/frontend.rs:450
 msgid "Annulé."
 msgstr "Canceled."
 
-#: src/gui/ui.rs:1218
+#: src/gui/ui.rs:1216
 msgid "Aperçu"
 msgstr "Preview"
 
@@ -241,12 +241,12 @@ msgstr "Preview"
 msgid "Aperçu _précédent"
 msgstr "Preview _previous"
 
-#: src/gtk/main.rs:338
-#: src/gui/ui.rs:225
+#: src/gtk/main.rs:349
+#: src/gui/ui.rs:223
 msgid "Aperçu calculé — finalisation en cours…"
 msgstr "Preview computed — finalizing…"
 
-#: src/frontend.rs:437
+#: src/frontend.rs:438
 msgid "aperçu obsolète — recalcul en cours"
 msgstr "stale preview — recomputing"
 
@@ -255,12 +255,12 @@ msgid "Aperçu précédent"
 msgstr "Previous preview"
 
 #: src/gtk/preview.rs:420
-#: src/gui/ui.rs:1906
+#: src/gui/ui.rs:1904
 msgid "aperçu rapide"
 msgstr "quick preview"
 
-#: src/gtk/actions.rs:125
-#: src/gui/compute.rs:77
+#: src/gtk/actions.rs:166
+#: src/gui/compute.rs:73
 msgid "Aperçu rapide en cours…"
 msgstr "Quick preview in progress…"
 
@@ -281,7 +281,7 @@ msgid "Appliquée au rendu et aux zones transparentes de la source"
 msgstr "Applied to rendering and transparent areas of the source"
 
 #: src/gtk/controls.rs:834
-#: src/gui/ui.rs:2179
+#: src/gui/ui.rs:2177
 msgid "Aucun"
 msgstr "None"
 
@@ -289,7 +289,7 @@ msgstr "None"
 msgid "Aucun fichier d'entrée trouvé pour '{}'"
 msgstr "No input file found for '{}'"
 
-#: src/frontend.rs:469
+#: src/frontend.rs:470
 msgid "Aucun résultat à copier."
 msgstr "No result to copy."
 
@@ -305,19 +305,19 @@ msgstr "No command matches."
 #: src/gtk/controls.rs:557
 #: src/gtk/preview.rs:441
 #: src/gtk/preview.rs:465
-#: src/gui/ui.rs:1763
-#: src/gui/ui.rs:1982
-#: src/gui/ui.rs:292
-#: src/gui/ui.rs:672
+#: src/gui/ui.rs:1761
+#: src/gui/ui.rs:1980
+#: src/gui/ui.rs:290
+#: src/gui/ui.rs:670
 msgid "Aucune image"
 msgstr "No image"
 
-#: src/frontend.rs:1529
-#: src/frontend.rs:578
+#: src/frontend.rs:1641
+#: src/frontend.rs:579
 msgid "Aucune image dans {}"
 msgstr "No image in {}"
 
-#: src/gui/ui.rs:747
+#: src/gui/ui.rs:745
 msgid "Auto"
 msgstr "Auto"
 
@@ -326,12 +326,12 @@ msgid "batch parallèle : {} worker(s) sur {} CPU(s)"
 msgstr "parallel batch: {} worker(s) on {} CPU(s)"
 
 #: src/gtk/controls.rs:837
-#: src/gui/ui.rs:2196
+#: src/gui/ui.rs:2194
 msgid "Bayer 4×4"
 msgstr "Bayer 4×4"
 
 #: src/gtk/controls.rs:838
-#: src/gui/ui.rs:2201
+#: src/gui/ui.rs:2199
 msgid "Bayer 8×8"
 msgstr "Bayer 8×8"
 
@@ -339,30 +339,31 @@ msgstr "Bayer 8×8"
 msgid "Beaucoup de petits points : textures, portraits, détails"
 msgstr "Many small dots: textures, portraits, details"
 
-#: src/gui/ui.rs:1137
+#: src/gui/ui.rs:1135
 msgid "Blanc"
 msgstr "White"
 
 #: src/gtk/controls.rs:626
-#: src/gui/ui.rs:1007
+#: src/gui/ui.rs:1005
 msgid "Boost zones uniformes"
 msgstr "Boost uniform areas"
 
 #: src/gtk/controls.rs:1117
 #: src/gtk/shortcuts.rs:93
-#: src/gui/ui.rs:708
+#: src/gui/ui.rs:706
 msgid "Calcul"
 msgstr "Computation"
 
-#: src/gtk/actions.rs:756
+#: src/gtk/actions.rs:133
+#: src/gtk/actions.rs:923
 msgid "Calcul annulé."
 msgstr "Computation canceled."
 
-#: src/frontend.rs:433
+#: src/frontend.rs:434
 msgid "Calcul en cours…"
 msgstr "Computation in progress…"
 
-#: src/gui/ui.rs:1907
+#: src/gui/ui.rs:1905
 msgid "Calcul sur une image réduite ; la pleine résolution est obtenue automatiquement dès que vous arrêtez."
 msgstr "Computing on a reduced image; full resolution is computed automatically as soon as you stop."
 
@@ -370,19 +371,19 @@ msgstr "Computing on a reduced image; full resolution is computed automatically 
 msgid "Calcul sur une image réduite. La pleine résolution est calculée automatiquement dès que vous arrêtez de manipuler les réglages."
 msgstr "Computing on a reduced image. Full resolution is calculated automatically once you stop adjusting the settings."
 
-#: src/gui/ui.rs:1235
+#: src/gui/ui.rs:1233
 msgid "Calcul sur une image à 25 % : le plus réactif"
 msgstr "Computation on a 25% image: most responsive"
 
-#: src/gui/ui.rs:1228
+#: src/gui/ui.rs:1226
 msgid "Calcul sur une image à 50 % : très réactif"
 msgstr "Computation on a 50% image: very responsive"
 
-#: src/gui/ui.rs:223
+#: src/gui/ui.rs:221
 msgid "Calcul terminé en {}."
 msgstr "Computation finished in {}."
 
-#: src/gtk/main.rs:336
+#: src/gtk/main.rs:347
 msgid "Calcul terminé."
 msgstr "Computation finished."
 
@@ -395,20 +396,20 @@ msgid "Calques transparents"
 msgstr "Transparent layers"
 
 #: src/gtk/controls.rs:711
-#: src/gui/ui.rs:1296
+#: src/gui/ui.rs:1294
 msgid "Canaux"
 msgstr "Channels"
 
 #: src/gtk/controls.rs:388
-#: src/gui/ui.rs:2254
-#: src/gui/ui.rs:2262
+#: src/gui/ui.rs:2252
+#: src/gui/ui.rs:2260
 msgid "Carré"
 msgstr "Square"
 
 #: src/gtk/controls.rs:399
 #: src/gtk/controls.rs:924
 #: src/gui/palette.rs:137
-#: src/gui/ui.rs:1600
+#: src/gui/ui.rs:1598
 #: src/gui/ui.rs:67
 msgid "Carte de densité"
 msgstr "Density map"
@@ -417,18 +418,18 @@ msgstr "Density map"
 msgid "Causes"
 msgstr "Causes"
 
-#: src/gui/ui.rs:1350
+#: src/gui/ui.rs:1348
 msgid "Cellules de la trame par unité de longueur"
 msgstr "Screen cells per unit length"
 
 #: src/gtk/controls.rs:387
-#: src/gui/ui.rs:2253
-#: src/gui/ui.rs:2261
+#: src/gui/ui.rs:2251
+#: src/gui/ui.rs:2259
 msgid "Cercle"
 msgstr "Circle"
 
-#: src/gtk/actions.rs:228
-#: src/gui/app.rs:101
+#: src/gtk/actions.rs:314
+#: src/gui/app.rs:106
 msgid "Chargement de l'image…"
 msgstr "Loading image…"
 
@@ -437,7 +438,7 @@ msgid "Charger un preset"
 msgstr "Load a preset"
 
 #: src/gtk/controls.rs:580
-#: src/gui/ui.rs:798
+#: src/gui/ui.rs:796
 msgid "Charger un preset…"
 msgstr "Load a preset…"
 
@@ -445,11 +446,11 @@ msgstr "Load a preset…"
 msgid "chemin sans nom de fichier"
 msgstr "path without a file name"
 
-#: src/gui/ui.rs:749
+#: src/gui/ui.rs:747
 msgid "Clair"
 msgstr "Light"
 
-#: src/gui/ui.rs:1261
+#: src/gui/ui.rs:1259
 msgid "CMJN"
 msgstr "CMYK"
 
@@ -474,19 +475,19 @@ msgid "collision : le preset '{}' écraserait la sortie '{}'"
 msgstr "collision: preset '{}' would overwrite output '{}'"
 
 #: src/gtk/controls.rs:644
-#: src/gui/ui.rs:1027
+#: src/gui/ui.rs:1025
 msgid "Colonnes"
 msgstr "Columns"
 
-#: src/frontend.rs:698
+#: src/frontend.rs:699
 msgid "Colonnes : {} → {}"
 msgstr "Columns: {} → {}"
 
-#: src/filter/params.rs:377
+#: src/filter/params.rs:379
 msgid "cols doit etre <= 8192"
 msgstr "cols must be <= 8192"
 
-#: src/filter/params.rs:374
+#: src/filter/params.rs:376
 msgid "cols doit etre > 0"
 msgstr "cols must be > 0"
 
@@ -496,12 +497,12 @@ msgstr "Commands"
 
 #: src/gtk/compare.rs:91
 #: src/gtk/controls.rs:395
-#: src/gui/ui.rs:1645
+#: src/gui/ui.rs:1643
 #: src/gui/ui.rs:63
 msgid "Comparaison"
 msgstr "Comparison"
 
-#: src/gui/ui.rs:646
+#: src/gui/ui.rs:644
 msgid "Copier"
 msgstr "Copy"
 
@@ -514,22 +515,22 @@ msgstr "Copy to clipboard"
 msgid "Copier l'image"
 msgstr "Copy image"
 
-#: src/gui/ui.rs:647
+#: src/gui/ui.rs:645
 msgid "Copier l'image dans le presse-papiers (Ctrl+C)"
 msgstr "Copy image to clipboard (Ctrl+C)"
 
 #: src/gtk/controls.rs:858
-#: src/gui/ui.rs:1163
+#: src/gui/ui.rs:1161
 msgid "Correction gamma"
 msgstr "Gamma correction"
 
-#: src/frontend.rs:717
+#: src/frontend.rs:718
 msgid "Correction gamma modifiée"
 msgstr "Gamma correction modified"
 
 #: src/gtk/controls.rs:1098
 #: src/gtk/controls.rs:847
-#: src/gui/ui.rs:1124
+#: src/gui/ui.rs:1122
 msgid "Couleur de fond"
 msgstr "Background color"
 
@@ -547,7 +548,7 @@ msgstr "Invalid color '{}'"
 msgid "Couleur invalide '{}'. Valeurs valides : white, black, transparent, #rrggbb"
 msgstr "Invalid color '{}'. Valid values: white, black, transparent, #rrggbb"
 
-#: src/gui/ui.rs:1110
+#: src/gui/ui.rs:1108
 msgid "Couleurs"
 msgstr "Colors"
 
@@ -585,15 +586,15 @@ msgid "Côte à côte"
 msgstr "Side by side"
 
 #: src/gtk/controls.rs:806
-#: src/gui/ui.rs:2308
+#: src/gui/ui.rs:2306
 msgid "Côtés"
 msgstr "Sides"
 
-#: src/gui/ui.rs:1064
+#: src/gui/ui.rs:1062
 msgid "De 10 à 100 000 points, en échelle logarithmique"
 msgstr "From 10 to 100,000 points, on a logarithmic scale"
 
-#: src/filter/mod.rs:556
+#: src/filter/mod.rs:567
 msgid "density map invalide : {} valeurs, {} attendues"
 msgstr "invalid density map: {} values, {} expected"
 
@@ -602,11 +603,11 @@ msgid "Densité de points"
 msgstr "Point density"
 
 #: src/gtk/preview.rs:518
-#: src/gui/ui.rs:1913
+#: src/gui/ui.rs:1911
 msgid "Dernier calcul : {}"
 msgstr "Last computation: {}"
 
-#: src/gui/ui.rs:1182
+#: src/gui/ui.rs:1180
 msgid "Deux exécutions avec les mêmes réglages donnent le même résultat"
 msgstr "Two runs with the same settings give the same result"
 
@@ -614,37 +615,37 @@ msgstr "Two runs with the same settings give the same result"
 msgid "Deux exécutions identiques donnent le même résultat"
 msgstr "Two identical runs give the same result"
 
-#: src/gui/ui.rs:2185
+#: src/gui/ui.rs:2183
 msgid "Diffusion de l'erreur : dégradés préservés, motif légèrement « verreux »"
 msgstr "Error diffusion: gradients preserved, slightly 'glassy' pattern"
 
-#: src/gui/ui.rs:2192
+#: src/gui/ui.rs:2190
 msgid "Diffusion à queue longue : moins de vers, motif plus lisse"
 msgstr "Long-tail diffusion: fewer worms, smoother pattern"
 
-#: src/filter/mod.rs:553
+#: src/filter/mod.rs:564
 msgid "dimensions d'image trop grandes"
 msgstr "image dimensions too large"
 
-#: src/gui/ui.rs:674
+#: src/gui/ui.rs:672
 msgid "Dimensions de l'image chargée"
 msgstr "Loaded image dimensions"
 
 #: src/gtk/controls.rs:832
-#: src/gui/ui.rs:2211
+#: src/gui/ui.rs:2209
 msgid "Dithering"
 msgstr "Dithering"
 
-#: src/gui/ui.rs:1275
+#: src/gui/ui.rs:1273
 msgid "Dominant"
 msgstr "Dominant"
 
-#: src/frontend.rs:573
+#: src/frontend.rs:574
 msgid "Dossier illisible : {}"
 msgstr "Unreadable folder: {}"
 
 #: src/gtk/controls.rs:454
-#: src/gui/ui.rs:568
+#: src/gui/ui.rs:566
 msgid "Dossier…"
 msgstr "Folder…"
 
@@ -657,17 +658,17 @@ msgid "Dézoomer (−)"
 msgstr "Zoom out (−)"
 
 #: src/gtk/controls.rs:389
-#: src/gui/ui.rs:2255
-#: src/gui/ui.rs:2269
+#: src/gui/ui.rs:2253
+#: src/gui/ui.rs:2267
 msgid "Ellipse"
 msgstr "Ellipse"
 
-#: src/filter/params.rs:487
+#: src/filter/params.rs:491
 #: src/main.rs:347
 msgid "ellipse_aspect doit etre dans (0, 10], got {}"
 msgstr "ellipse_aspect must be within (0, 10], got {}"
 
-#: src/gui/ui.rs:1246
+#: src/gui/ui.rs:1244
 msgid "En mode rapide, la pleine résolution est calculée dès que vous arrêtez de manipuler les réglages."
 msgstr "In quick mode, full resolution is computed as soon as you stop adjusting the settings."
 
@@ -675,25 +676,25 @@ msgstr "In quick mode, full resolution is computed as soon as you stop adjusting
 msgid "Entrée : première commande · Échap : fermer"
 msgstr "Enter: first command · Esc: close"
 
-#: src/gtk/actions.rs:892
-#: src/gtk/actions.rs:942
-#: src/gui/compute.rs:169
+#: src/gtk/actions.rs:1061
+#: src/gtk/actions.rs:999
+#: src/gui/compute.rs:190
 msgid "Erreur : {e}"
 msgstr "Error: {e}"
 
-#: src/gui/app.rs:459
+#: src/gui/app.rs:487
 msgid "Erreur chargement : {e}"
 msgstr "Loading error: {e}"
 
-#: src/gui/app.rs:298
+#: src/gui/app.rs:303
 msgid "Erreur chargement preset : {e}"
 msgstr "Preset loading error: {e}"
 
-#: src/gtk/actions.rs:821
+#: src/gtk/actions.rs:883
 msgid "Erreur d'écriture SVG : {e}"
 msgstr "SVG writing error: {e}"
 
-#: src/gtk/actions.rs:256
+#: src/gtk/actions.rs:342
 msgid "Erreur de chargement : {e}"
 msgstr "Loading error: {e}"
 
@@ -701,22 +702,22 @@ msgstr "Loading error: {e}"
 msgid "Erreur de chargement du preset : {e}"
 msgstr "Preset loading error: {e}"
 
-#: src/gtk/actions.rs:823
+#: src/gtk/actions.rs:885
 msgid "Erreur de sauvegarde : {e}"
 msgstr "Save error: {e}"
 
-#: src/filter/params.rs:218
+#: src/filter/params.rs:220
 msgid "erreur de sérialisation presets : {e}"
 msgstr "preset serialization error: {e}"
 
-#: src/gtk/actions.rs:242
-#: src/gui/app.rs:449
-#: src/gui/app.rs:453
+#: src/gtk/actions.rs:328
+#: src/gui/app.rs:477
+#: src/gui/app.rs:481
 msgid "Erreur lecture dimensions : {e}"
 msgstr "Dimension reading error: {e}"
 
 #: src/main.rs:1067
-#: src/main.rs:1131
+#: src/main.rs:1133
 msgid "Erreur lors du calcul du filtre"
 msgstr "Error computing the filter"
 
@@ -733,7 +734,7 @@ msgid "Erreur sauvegarde : {e}"
 msgstr "Save error: {e}"
 
 #: src/gtk/files.rs:301
-#: src/gui/app.rs:315
+#: src/gui/app.rs:320
 msgid "Erreur sauvegarde preset : {e}"
 msgstr "Preset save error: {e}"
 
@@ -751,21 +752,21 @@ msgstr "Space"
 msgid "Espace vide entre deux points, en fraction de cellule (algorithme Grille). Les rayons et le boost sont plafonnés par cet espacement."
 msgstr "Empty space between two dots, as a fraction of a cell (Grid algorithm). Radii and boost are capped by this spacing."
 
-#: src/gui/ui.rs:1047
+#: src/gui/ui.rs:1045
 msgid "Espace vide entre deux points, en fraction de cellule. 0 = points qui se touchent. Les rayons et le boost sont plafonnés par cet espacement."
 msgstr "Empty space between two dots, as a fraction of a cell. 0 = touching dots. Radii and boost are capped by this spacing."
 
 #: src/gtk/controls.rs:664
-#: src/gui/ui.rs:1043
+#: src/gui/ui.rs:1041
 msgid "Espacement des carrés"
 msgstr "Square spacing"
 
 #: src/gtk/exports.rs:92
-#: src/gui/ui.rs:1901
+#: src/gui/ui.rs:1899
 msgid "Export : mesure…"
 msgstr "Export: measuring…"
 
-#: src/gui/ui.rs:1891
+#: src/gui/ui.rs:1889
 msgid "Export : {sizes_label}"
 msgstr "Export: {sizes_label}"
 
@@ -782,7 +783,7 @@ msgstr "Export waiting for full-resolution render…"
 msgid "Export en cours…"
 msgstr "Exporting…"
 
-#: src/filter/dither.rs:91
+#: src/filter/dither.rs:94
 msgid "Export nettement plus lourd : motif que la compression ne réduit pas."
 msgstr "Noticeably heavier export: a pattern that compression cannot reduce."
 
@@ -803,11 +804,11 @@ msgstr "Export as SVG…"
 
 #: src/gtk/controls.rs:487
 #: src/gtk/preview.rs:497
-#: src/gui/ui.rs:559
+#: src/gui/ui.rs:557
 msgid "Exporter l'image (Ctrl+S)"
 msgstr "Export image (Ctrl+S)"
 
-#: src/gui/ui.rs:557
+#: src/gui/ui.rs:555
 msgid ""
 "Exporter l'image (Ctrl+S)\n"
 "{comparison}"
@@ -818,11 +819,11 @@ msgstr ""
 #: src/gtk/shortcuts.rs:30
 #: src/gtk/wire.rs:49
 #: src/gui/palette.rs:60
-#: src/gui/ui.rs:628
+#: src/gui/ui.rs:626
 msgid "Exporter l'image…"
 msgstr "Export image…"
 
-#: src/gui/ui.rs:640
+#: src/gui/ui.rs:638
 msgid "Exporter le rendu en SVG (Ctrl+Shift+S)"
 msgstr "Export render as SVG (Ctrl+Shift+S)"
 
@@ -842,7 +843,7 @@ msgstr "Export SVG next to source"
 msgid "Exporter sans dialogue"
 msgstr "Export without dialog"
 
-#: src/gui/ui.rs:638
+#: src/gui/ui.rs:636
 msgid "Exporter SVG…"
 msgstr "Export SVG…"
 
@@ -860,25 +861,25 @@ msgid "Filtre pointilliste — CLI"
 msgstr "Pointillist filter — CLI"
 
 #: src/gtk/controls.rs:835
-#: src/gui/ui.rs:2184
+#: src/gui/ui.rs:2182
 msgid "Floyd-Steinberg"
 msgstr "Floyd-Steinberg"
 
 #: src/gtk/controls.rs:735
-#: src/gui/ui.rs:1337
+#: src/gui/ui.rs:1335
 msgid "FM (blue noise)"
 msgstr "FM (blue noise)"
 
-#: src/gui/ui.rs:705
+#: src/gui/ui.rs:703
 msgid "Fond et rendu"
 msgstr "Background and rendering"
 
-#: src/frontend.rs:714
+#: src/frontend.rs:715
 msgid "Fond modifié"
 msgstr "Background modified"
 
 #: src/gtk/controls.rs:854
-#: src/gui/ui.rs:1153
+#: src/gui/ui.rs:1151
 msgid "Fond transparent (RGBA)"
 msgstr "Transparent background (RGBA)"
 
@@ -886,26 +887,26 @@ msgstr "Transparent background (RGBA)"
 msgid "format attendu : WxH (ex. 200x150), got '{}'"
 msgstr "expected format: WxH (e.g. 200x150), got '{}'"
 
-#: src/frontend.rs:999
+#: src/frontend.rs:1111
 msgid "format d'export non pris en charge : {}"
 msgstr "unsupported export format: {}"
 
-#: src/color.rs:31
+#: src/color.rs:35
 msgid "Format inconnu pour '{}'"
 msgstr "Unknown format for '{}'"
 
 #: src/gtk/controls.rs:786
-#: src/gui/ui.rs:2259
+#: src/gui/ui.rs:2257
 msgid "Forme"
 msgstr "Shape"
 
 #: src/gtk/controls.rs:1086
 #: src/gtk/controls.rs:1152
-#: src/gui/ui.rs:698
+#: src/gui/ui.rs:696
 msgid "Forme des points"
 msgstr "Point shape"
 
-#: src/frontend.rs:708
+#: src/frontend.rs:709
 msgid "Forme des points modifiée"
 msgstr "Point shape modified"
 
@@ -916,7 +917,7 @@ msgid "fraction du petit côté"
 msgstr "fraction of the short side"
 
 #: src/gtk/controls.rs:742
-#: src/gui/ui.rs:1346
+#: src/gui/ui.rs:1344
 msgid "Fréquence de trame"
 msgstr "Screen frequency"
 
@@ -924,12 +925,12 @@ msgstr "Screen frequency"
 msgid "Fréquence de trame, de 4 à 400 cellules, en échelle logarithmique"
 msgstr "Screen frequency, from 4 to 400 cells, on a logarithmic scale"
 
-#: src/gui/ui.rs:1650
+#: src/gui/ui.rs:1648
 msgid "glissez le curseur (double-clic : centré)"
 msgstr "drag the slider (double-click: centered)"
 
 #: src/gtk/controls.rs:1227
-#: src/gui/ui.rs:1764
+#: src/gui/ui.rs:1762
 msgid "Glissez-déposez un fichier dans la fenêtre, ou ouvrez-en un."
 msgstr "Drag and drop a file into the window, or open one."
 
@@ -946,11 +947,11 @@ msgid "Graine du générateur aléatoire"
 msgstr "Random generator seed"
 
 #: src/gtk/controls.rs:862
-#: src/gui/ui.rs:1180
+#: src/gui/ui.rs:1178
 msgid "Graine fixée"
 msgstr "Fixed seed"
 
-#: src/filter/params.rs:349
+#: src/filter/params.rs:351
 msgid "grid_gap doit etre entre 0 et 0.9, got {}"
 msgstr "grid_gap must be between 0 and 0.9, got {}"
 
@@ -986,27 +987,27 @@ msgstr "invalid halftone '{s}'. Valid values: off, cmyk, dominant-N (e.g. domina
 msgid "Halftone sans mode doit être refusé"
 msgstr "Halftone without mode must be rejected"
 
-#: src/filter/params.rs:432
+#: src/filter/params.rs:434
 msgid "halftone_dominant_n doit etre entre 2 et 32, got {}"
 msgstr "halftone_dominant_n must be between 2 and 32, got {}"
 
-#: src/filter/params.rs:438
+#: src/filter/params.rs:440
 msgid "halftone_frequency doit etre > 0, got {}"
 msgstr "halftone_frequency must be > 0, got {}"
 
-#: src/filter/params.rs:466
+#: src/filter/params.rs:470
 msgid "halftone_max_dot_ratio doit etre <= 10.0, got {}"
 msgstr "halftone_max_dot_ratio must be <= 10.0, got {}"
 
-#: src/filter/params.rs:450
+#: src/filter/params.rs:452
 msgid "halftone_max_dot_ratio doit etre > 0, got {}"
 msgstr "halftone_max_dot_ratio must be > 0, got {}"
 
-#: src/filter/params.rs:460
+#: src/filter/params.rs:464
 msgid "halftone_min_radius_ratio doit etre <= 1.0, got {}"
 msgstr "halftone_min_radius_ratio must be <= 1.0, got {}"
 
-#: src/filter/params.rs:444
+#: src/filter/params.rs:446
 msgid "halftone_min_radius_ratio doit etre >= 0, got {}"
 msgstr "halftone_min_radius_ratio must be >= 0, got {}"
 
@@ -1026,16 +1027,16 @@ msgstr "image '{}' automatically reduced to {:?} to fit memory limits"
 msgid "Image _suivante"
 msgstr "Image _next"
 
-#: src/gtk/actions.rs:335
-#: src/gui/app.rs:204
+#: src/gtk/actions.rs:421
+#: src/gui/app.rs:205
 msgid "Image chargée : {}"
 msgstr "Image loaded: {}"
 
-#: src/gui/app.rs:178
+#: src/gui/app.rs:179
 msgid "Image chargée et réduite de {}x{} à {}x{} pour respecter la mémoire."
 msgstr "Image loaded and reduced from {}x{} to {}x{} to respect memory limits."
 
-#: src/frontend.rs:473
+#: src/frontend.rs:474
 msgid "Image copiée dans le presse-papiers."
 msgstr "Image copied to clipboard."
 
@@ -1047,7 +1048,7 @@ msgstr "Previous image"
 msgid "Image précédente / suivante"
 msgstr "Previous / next image"
 
-#: src/gtk/actions.rs:322
+#: src/gtk/actions.rs:408
 msgid "Image réduite de {orig_w}x{orig_h} à {}x{} pour respecter la mémoire."
 msgstr "Image reduced from {orig_w}x{orig_h} to {}x{} to fit memory."
 
@@ -1055,11 +1056,11 @@ msgstr "Image reduced from {orig_w}x{orig_h} to {}x{} to fit memory."
 msgid "Image suivante"
 msgstr "Next image"
 
-#: src/filter/params.rs:569
+#: src/filter/params.rs:573
 msgid "Image trop grande ({} pixels), maximum: {} pixels"
 msgstr "Image too large ({} pixels), maximum: {} pixels"
 
-#: src/filter/params.rs:559
+#: src/filter/params.rs:563
 msgid "Image trop grande ({}x{}), maximum autorise: {}x{}"
 msgstr "Image too large ({}x{}), maximum allowed: {}x{}"
 
@@ -1070,11 +1071,11 @@ msgstr "Image too large ({}x{}), maximum allowed: {}x{}"
 msgid "Image vide"
 msgstr "Empty image"
 
-#: src/frontend.rs:481
+#: src/frontend.rs:482
 msgid "Image vide ({}x{})"
 msgstr "Empty image ({}x{})"
 
-#: src/gui/app.rs:21
+#: src/gui/app.rs:22
 msgid "Images"
 msgstr "Images"
 
@@ -1083,7 +1084,7 @@ msgid "Images du dossier"
 msgstr "Folder images"
 
 #: src/gtk/recent.rs:98
-#: src/gui/ui.rs:1802
+#: src/gui/ui.rs:1800
 msgid "Images récentes"
 msgstr "Recent images"
 
@@ -1099,11 +1100,11 @@ msgstr "Cannot write '{}'"
 msgid "Impossible d'énumérer les entrées '{}'"
 msgstr "Cannot enumerate entries '{}'"
 
-#: src/color.rs:182
+#: src/color.rs:334
 msgid "Impossible de créer la transformation colorimétrique : {e:?}"
 msgstr "Could not create the colorimetric transform: {e:?}"
 
-#: src/color.rs:41
+#: src/color.rs:45
 msgid "Impossible de créer le décodeur"
 msgstr "Could not create the decoder"
 
@@ -1111,11 +1112,11 @@ msgstr "Could not create the decoder"
 msgid "impossible de créer le pool de threads du batch"
 msgstr "could not create batch thread pool"
 
-#: src/color.rs:46
+#: src/color.rs:50
 msgid "Impossible de décoder '{}'"
 msgstr "Could not decode '{}'"
 
-#: src/color.rs:26
+#: src/color.rs:30
 msgid "Impossible de lire '{}'"
 msgstr "Could not read '{}'"
 
@@ -1123,11 +1124,11 @@ msgstr "Could not read '{}'"
 msgid "Impossible de lire le preset '{}'"
 msgstr "Cannot read preset '{}'"
 
-#: src/color.rs:103
+#: src/color.rs:107
 msgid "Impossible de lire le profil ICC '{}'"
 msgstr "Could not read ICC profile '{}'"
 
-#: src/color.rs:70
+#: src/color.rs:74
 msgid "Impossible de lire le profil ICC de sortie '{}'"
 msgstr "Could not read output ICC profile '{}'"
 
@@ -1135,31 +1136,31 @@ msgstr "Could not read output ICC profile '{}'"
 msgid "Impossible de normaliser le chemin '{}'"
 msgstr "Could not normalize path '{}'"
 
-#: src/main.rs:1111
-#: src/main.rs:1119
-#: src/main.rs:1144
+#: src/main.rs:1112
+#: src/main.rs:1121
+#: src/main.rs:1152
 msgid "Impossible de sauvegarder '{}'"
 msgstr "Cannot save '{}'"
 
-#: src/gui/ui.rs:2209
+#: src/gui/ui.rs:2207
 msgid "Inconnu"
 msgstr "Unknown"
 
 #: src/gtk/controls.rs:939
-#: src/gui/ui.rs:730
+#: src/gui/ui.rs:728
 msgid "Interface"
 msgstr "Interface"
 
-#: src/filter/params.rs:380
+#: src/filter/params.rs:382
 msgid "iterations doit etre <= 100"
 msgstr "iterations must be <= 100"
 
 #: src/gtk/controls.rs:687
-#: src/gui/ui.rs:1076
+#: src/gui/ui.rs:1074
 msgid "Itérations"
 msgstr "Iterations"
 
-#: src/frontend.rs:703
+#: src/frontend.rs:704
 msgid "Itérations : {} → {}"
 msgstr "Iterations: {} → {}"
 
@@ -1177,12 +1178,12 @@ msgstr "K-means"
 msgid "k-means spatial : les points se répartissent selon la couleur et la position."
 msgstr "spatial k-means: points distribute by color and position."
 
-#: src/filter/params.rs:420
+#: src/filter/params.rs:422
 msgid "l'algorithme Halftone nécessite un mode cmyk ou dominant"
 msgstr "the Halftone algorithm requires a cmyk or dominant mode"
 
 #: src/gtk/controls.rs:941
-#: src/gui/ui.rs:760
+#: src/gui/ui.rs:758
 msgid "Langue"
 msgstr "Language"
 
@@ -1194,7 +1195,7 @@ msgstr "Language changed. Restart the application to apply it."
 msgid "largeur invalide dans '{}'"
 msgstr "invalid width in '{}'"
 
-#: src/gui/ui.rs:2081
+#: src/gui/ui.rs:2079
 msgid "le curseur vient d'être dessiné"
 msgstr "the cursor has just been drawn"
 
@@ -1221,7 +1222,7 @@ msgstr "the engine accepts a value the UI should not offer"
 msgid "Le profil ICC de --output-profile ne peut pas être intégré au format '{}' ({})"
 msgstr "The --output-profile ICC profile cannot be embedded in format '{}' ({})"
 
-#: src/main.rs:1221
+#: src/main.rs:1237
 msgid "Le profil ICC n'est pas intégré dans les fichiers AVIF"
 msgstr "The ICC profile is not embedded in AVIF files"
 
@@ -1229,7 +1230,7 @@ msgstr "The ICC profile is not embedded in AVIF files"
 msgid "Le rendu SVG contient un point invalide"
 msgstr "The SVG render contains an invalid dot"
 
-#: src/gui/ui.rs:1277
+#: src/gui/ui.rs:1275
 msgid "Les N couleurs dominantes de l'image deviennent chacune une encre"
 msgstr "The N dominant colors of the image each become an ink"
 
@@ -1250,15 +1251,15 @@ msgstr "Weighted Lloyd: even distribution guided by detail. Most 'natural' rende
 msgid "Maj+Tab"
 msgstr "Shift+Tab"
 
-#: src/filter/params.rs:410
+#: src/filter/params.rs:412
 msgid "max_boost doit etre >= 1.0, got {}"
 msgstr "max_boost must be >= 1.0, got {}"
 
-#: src/filter/params.rs:341
+#: src/filter/params.rs:343
 msgid "max_radius_ratio ({}) doit etre <= 1.0"
 msgstr "max_radius_ratio ({}) must be <= 1.0"
 
-#: src/filter/params.rs:333
+#: src/filter/params.rs:335
 msgid "max_radius_ratio ({}) doit etre >= min_radius_ratio ({})"
 msgstr "max_radius_ratio ({}) must be >= min_radius_ratio ({})"
 
@@ -1266,12 +1267,12 @@ msgstr "max_radius_ratio ({}) must be >= min_radius_ratio ({})"
 msgid "Menu principal"
 msgstr "Main menu"
 
-#: src/filter/params.rs:327
+#: src/filter/params.rs:329
 msgid "min_radius_ratio doit etre > 0"
 msgstr "min_radius_ratio must be > 0"
 
 #: src/gtk/controls.rs:703
-#: src/gui/ui.rs:1257
+#: src/gui/ui.rs:1255
 msgid "Mode"
 msgstr "Mode"
 
@@ -1291,11 +1292,11 @@ msgstr "scroll wheel"
 msgid "Mosaïque"
 msgstr "Mosaic"
 
-#: src/filter/dither.rs:80
+#: src/filter/dither.rs:83
 msgid "Motif à haute fréquence : la compression ne peut pas le réduire. L'export pèsera nettement plus qu'avec une diffusion d'erreur, à palette égale (mesuré : 3,0 Mo contre 162 Ko avec 2 couleurs)."
 msgstr "High-frequency pattern: compression cannot reduce it. The export will be noticeably heavier than with error diffusion, at equal palette (measured: 3.0 MB versus 162 kB with 2 colors)."
 
-#: src/gui/ui.rs:1165
+#: src/gui/ui.rs:1163
 msgid "Moyennes de couleur en espace linéaire : évite les mi-tons trop sombres"
 msgstr "Color averages in linear space: avoids overly dark midtones"
 
@@ -1307,15 +1308,15 @@ msgstr "Averages in linear space: avoids overly dark midtones"
 msgid "mémoire de travail estimée : {} Mo"
 msgstr "estimated working memory: {} MB"
 
-#: src/gui/ui.rs:1143
+#: src/gui/ui.rs:1141
 msgid "Noir"
 msgstr "Black"
 
-#: src/gui/ui.rs:1300
+#: src/gui/ui.rs:1298
 msgid "Nombre d'encres retenues parmi les couleurs dominantes"
 msgstr "Number of inks retained among dominant colors"
 
-#: src/gui/ui.rs:1031
+#: src/gui/ui.rs:1029
 msgid "Nombre de cellules de la grille"
 msgstr "Number of grid cells"
 
@@ -1344,11 +1345,11 @@ msgid "Nombre de côtés du polygone régulier."
 msgstr "Number of sides of the regular polygon."
 
 #: src/gtk/controls.rs:676
-#: src/gui/ui.rs:1060
+#: src/gui/ui.rs:1058
 msgid "Nombre de points"
 msgstr "Number of points"
 
-#: src/frontend.rs:693
+#: src/frontend.rs:694
 msgid "Nombre de points : {} → {}"
 msgstr "Number of points: {} → {}"
 
@@ -1360,27 +1361,27 @@ msgstr "Number of generated points (K-means, Voronoi, Quadtree)."
 msgid "Nombre de points, de 10 à 100 000, en échelle logarithmique"
 msgstr "Number of points, from 10 to 100,000, on a logarithmic scale"
 
-#: src/filter/params.rs:364
+#: src/filter/params.rs:366
 msgid "num_points doit etre <= 100000"
 msgstr "num_points must be <= 100000"
 
-#: src/filter/params.rs:369
+#: src/filter/params.rs:371
 msgid "num_points doit etre <= 50000 pour K-means/Voronoi"
 msgstr "num_points must be <= 50000 for K-means/Voronoi"
 
-#: src/filter/params.rs:359
+#: src/filter/params.rs:361
 msgid "num_points doit etre > 0"
 msgstr "num_points must be > 0"
 
-#: src/frontend.rs:465
+#: src/frontend.rs:466
 msgid "Ouvrez d'abord une image."
 msgstr "Open an image first."
 
-#: src/gui/main.rs:404
+#: src/gui/main.rs:464
 msgid "Ouvrez une image pour commencer (ou faites glisser un fichier)."
 msgstr "Open an image to start (or drag a file)."
 
-#: src/gtk/main.rs:228
+#: src/gtk/main.rs:232
 msgid "Ouvrez une image pour commencer (ou glissez-déposez un fichier)."
 msgstr "Open an image to start (or drag and drop a file)."
 
@@ -1404,7 +1405,7 @@ msgstr "Open a folder of images…"
 msgid "Ouvrir un dossier et passer d'une image à l'autre avec ← et → (Ctrl+Maj+O)"
 msgstr "Open a folder and navigate images with ← and → (Ctrl+Shift+O)"
 
-#: src/gui/ui.rs:1772
+#: src/gui/ui.rs:1770
 msgid "Ouvrir un dossier…"
 msgstr "Open a folder…"
 
@@ -1419,26 +1420,26 @@ msgstr "Open an image (Ctrl+O)"
 
 #: src/gtk/controls.rs:554
 #: src/gui/palette.rs:36
-#: src/gui/ui.rs:1769
+#: src/gui/ui.rs:1767
 msgid "Ouvrir une image…"
 msgstr "Open an image…"
 
 #: src/gtk/controls.rs:446
 #: src/gtk/controls.rs:553
-#: src/gui/ui.rs:565
+#: src/gui/ui.rs:563
 msgid "Ouvrir…"
 msgstr "Open…"
 
-#: src/gui/ui.rs:2180
+#: src/gui/ui.rs:2178
 msgid "Palette franche, sans motif"
 msgstr "Solid palette, no pattern"
 
-#: src/frontend.rs:711
+#: src/frontend.rs:712
 msgid "Palette modifiée"
 msgstr "Palette modified"
 
 #: src/gtk/controls.rs:817
-#: src/gui/ui.rs:1095
+#: src/gui/ui.rs:1093
 msgid "Palette réduite"
 msgstr "Reduced palette"
 
@@ -1446,19 +1447,19 @@ msgstr "Reduced palette"
 msgid "Palette réduite et dithering : effet sérigraphie / offset"
 msgstr "Reduced palette and dithering: screen-print / offset effect"
 
-#: src/filter/params.rs:398
+#: src/filter/params.rs:400
 msgid "palette_size doit etre <= 256"
 msgstr "palette_size must be <= 256"
 
-#: src/filter/params.rs:393
+#: src/filter/params.rs:395
 msgid "palette_size doit etre >= 2, got {}"
 msgstr "palette_size must be >= 2, got {}"
 
-#: src/frontend.rs:720
+#: src/frontend.rs:721
 msgid "Paramètres halftone modifiés"
 msgstr "Halftone settings modified"
 
-#: src/frontend.rs:722
+#: src/frontend.rs:723
 msgid "Paramètres modifiés"
 msgstr "Settings modified"
 
@@ -1466,7 +1467,7 @@ msgstr "Settings modified"
 msgid "Passes de Lloyd ; au-delà d'une trentaine, le gain devient marginal"
 msgstr "Lloyd passes; beyond about thirty, gains become marginal"
 
-#: src/gui/ui.rs:1080
+#: src/gui/ui.rs:1078
 msgid "Passes de Lloyd. Au-delà de ~30, le gain devient marginal."
 msgstr "Lloyd passes. Beyond ~30, gains become marginal."
 
@@ -1476,12 +1477,12 @@ msgstr "Dots"
 
 #: src/gtk/controls.rs:577
 #: src/gtk/controls.rs:959
-#: src/gui/ui.rs:901
-#: src/gui/ui.rs:905
+#: src/gui/ui.rs:899
+#: src/gui/ui.rs:903
 msgid "Personnalisé"
 msgstr "Custom"
 
-#: src/gui/ui.rs:846
+#: src/gui/ui.rs:844
 msgid "Personnalisé — les réglages ne correspondent à aucun preset"
 msgstr "Custom — settings match no preset"
 
@@ -1489,15 +1490,15 @@ msgstr "Custom — settings match no preset"
 msgid "Pic mémoire estimé pour le calcul en cours."
 msgstr "Estimated peak memory for the current computation."
 
-#: src/gui/ui.rs:933
+#: src/gui/ui.rs:931
 msgid "Placement"
 msgstr "Placement"
 
-#: src/gui/ui.rs:2138
+#: src/gui/ui.rs:2136
 msgid "Plage autorisée : {range_label}"
 msgstr "Allowed range: {range_label}"
 
-#: src/gui/ui.rs:1238
+#: src/gui/ui.rs:1236
 msgid "Plein"
 msgstr "Full"
 
@@ -1517,7 +1518,7 @@ msgstr "Full resolution"
 msgid "Pleine résolution : ~{}"
 msgstr "Full resolution: ~{}"
 
-#: src/frontend.rs:441
+#: src/frontend.rs:442
 msgid "pleine résolution…"
 msgstr "full resolution…"
 
@@ -1529,24 +1530,24 @@ msgstr "More points where the image is detailed."
 msgid "Pointillisme classique"
 msgstr "Classic pointillism"
 
-#: src/filter/params.rs:479
+#: src/filter/params.rs:483
 #: src/main.rs:356
 msgid "polygon_sides doit etre entre 3 et 12, got {}"
 msgstr "polygon_sides must be between 3 and 12, got {}"
 
 #: src/gtk/controls.rs:390
-#: src/gui/ui.rs:2256
-#: src/gui/ui.rs:2282
+#: src/gui/ui.rs:2254
+#: src/gui/ui.rs:2280
 msgid "Polygone"
 msgstr "Polygon"
 
 #: src/gtk/controls.rs:576
-#: src/gui/ui.rs:898
+#: src/gui/ui.rs:896
 msgid "Preset"
 msgstr "Preset"
 
 #: src/gtk/files.rs:313
-#: src/gui/app.rs:293
+#: src/gui/app.rs:298
 #: src/main.rs:657
 msgid "Preset chargé : {}"
 msgstr "Preset loaded: {}"
@@ -1560,7 +1561,7 @@ msgid "Preset précédent / suivant"
 msgstr "Previous / next preset"
 
 #: src/gtk/files.rs:300
-#: src/gui/app.rs:311
+#: src/gui/app.rs:316
 #: src/main.rs:616
 msgid "Preset sauvegardé : {}"
 msgstr "Preset saved: {}"
@@ -1570,7 +1571,7 @@ msgstr "Preset saved: {}"
 msgid "Preset suivant"
 msgstr "Next preset"
 
-#: src/gui/ui.rs:913
+#: src/gui/ui.rs:911
 msgid "Preset suivant (Ctrl+P)"
 msgstr "Next preset (Ctrl+P)"
 
@@ -1579,8 +1580,8 @@ msgstr "Next preset (Ctrl+P)"
 msgid "Preset TOML"
 msgstr "TOML preset"
 
-#: src/gtk/actions.rs:593
-#: src/gui/app.rs:257
+#: src/gtk/actions.rs:679
+#: src/gui/app.rs:262
 msgid "Preset « {} » appliqué."
 msgstr "Preset \"{}\" applied."
 
@@ -1592,24 +1593,24 @@ msgstr "preview WxH must be > 0, got '{}'"
 msgid "profil colorimétrique converti vers sRGB"
 msgstr "color profile converted to sRGB"
 
-#: src/gtk/actions.rs:333
-#: src/gui/app.rs:202
+#: src/gtk/actions.rs:419
+#: src/gui/app.rs:203
 msgid "Profil ICC converti vers sRGB."
 msgstr "ICC profile converted to sRGB."
 
-#: src/color.rs:75
+#: src/color.rs:79
 msgid "Profil ICC de sortie invalide '{}' : {e:?}"
 msgstr "Invalid output ICC profile '{}': {e:?}"
 
-#: src/color.rs:93
+#: src/color.rs:97
 msgid "Profil ICC embarqué invalide : {e:?}"
 msgstr "Invalid embedded ICC profile: {e:?}"
 
-#: src/color.rs:44
+#: src/color.rs:48
 msgid "Profil ICC invalide"
 msgstr "Invalid ICC profile"
 
-#: src/color.rs:108
+#: src/color.rs:112
 msgid "Profil ICC invalide '{}' : {e:?}"
 msgstr "Invalid ICC profile '{}': {e:?}"
 
@@ -1635,7 +1636,7 @@ msgid "Qualité de l'aperçu"
 msgstr "Preview quality"
 
 #: src/gtk/controls.rs:818
-#: src/gui/ui.rs:1097
+#: src/gui/ui.rs:1095
 msgid "Quantifie l'image vers quelques couleurs (effet sérigraphie)"
 msgstr "Quantizes the image to a few colors (screen printing effect)"
 
@@ -1659,15 +1660,15 @@ msgstr "Fast (1/2)"
 msgid "Rapide (1/4)"
 msgstr "Fast (1/4)"
 
-#: src/gui/ui.rs:1231
+#: src/gui/ui.rs:1229
 msgid "Rapide ¼"
 msgstr "Quick ¼"
 
-#: src/gui/ui.rs:1224
+#: src/gui/ui.rs:1222
 msgid "Rapide ½"
 msgstr "Quick ½"
 
-#: src/gui/ui.rs:2295
+#: src/gui/ui.rs:2293
 msgid "Rapport l/h"
 msgstr "W/H ratio"
 
@@ -1681,8 +1682,8 @@ msgstr "Ellipse aspect ratio."
 
 #: src/gtk/controls.rs:615
 #: src/gtk/controls.rs:764
-#: src/gui/ui.rs:1361
-#: src/gui/ui.rs:982
+#: src/gui/ui.rs:1359
+#: src/gui/ui.rs:980
 msgid "Rayon max"
 msgstr "Max radius"
 
@@ -1696,16 +1697,16 @@ msgstr "Maximum radius, as a fraction of the screen pitch. Above 1, dots touch."
 
 #: src/gtk/controls.rs:604
 #: src/gtk/controls.rs:753
-#: src/gui/ui.rs:1354
-#: src/gui/ui.rs:975
+#: src/gui/ui.rs:1352
+#: src/gui/ui.rs:973
 msgid "Rayon min"
 msgstr "Min radius"
 
-#: src/gui/ui.rs:1378
+#: src/gui/ui.rs:1376
 msgid "Rayon min et max des dots d'encre"
 msgstr "Min and max ink dot radii"
 
-#: src/gui/ui.rs:996
+#: src/gui/ui.rs:994
 msgid "Rayon min et max, en fraction du plus petit côté"
 msgstr "Min and max radii, as a fraction of the shorter side"
 
@@ -1721,7 +1722,7 @@ msgstr "Minimum point radius, as a fraction of the image's shorter side."
 #: src/gtk/controls.rs:889
 #: src/gtk/shortcuts.rs:51
 #: src/gui/palette.rs:84
-#: src/gui/ui.rs:577
+#: src/gui/ui.rs:575
 msgid "Recalculer"
 msgstr "Recompute"
 
@@ -1755,7 +1756,7 @@ msgstr "Replace file?"
 msgid "Rendu"
 msgstr "Rendering"
 
-#: src/gtk/actions.rs:646
+#: src/gtk/actions.rs:732
 #: src/gtk/files.rs:346
 #: src/gtk/files.rs:389
 #: src/gui/save.rs:133
@@ -1768,37 +1769,37 @@ msgid "Rendu RGBA sur fond transparent, pour superposition"
 msgstr "RGBA render on a transparent background, for compositing"
 
 #: src/gtk/recent.rs:99
-#: src/gui/ui.rs:1807
+#: src/gui/ui.rs:1805
 msgid "Reprendre où vous en étiez"
 msgstr "Resume where you left off"
 
 #: src/gtk/controls.rs:910
-#: src/gui/ui.rs:1474
+#: src/gui/ui.rs:1472
 msgid "Revenir à 100 % (1)"
 msgstr "Back to 100% (1)"
 
 #: src/gtk/controls.rs:836
-#: src/gui/ui.rs:2191
+#: src/gui/ui.rs:2189
 msgid "Riemersma"
 msgstr "Riemersma"
 
-#: src/gui/ui.rs:587
+#: src/gui/ui.rs:585
 msgid "Rien à annuler"
 msgstr "Nothing to undo"
 
-#: src/frontend.rs:445
+#: src/frontend.rs:446
 msgid "Rien à annuler."
 msgstr "Nothing to undo."
 
-#: src/gui/ui.rs:604
+#: src/gui/ui.rs:602
 msgid "Rien à rétablir"
 msgstr "Nothing to redo"
 
-#: src/frontend.rs:453
+#: src/frontend.rs:454
 msgid "Rien à rétablir."
 msgstr "Nothing to redo."
 
-#: src/gui/ui.rs:1263
+#: src/gui/ui.rs:1261
 msgid "Rosette classique Cyan / Magenta / Jaune / Noir, à 15°/75°/0°/45°"
 msgstr "Classic rosette Cyan / Magenta / Yellow / Black, at 15°/75°/0°/45°"
 
@@ -1822,7 +1823,7 @@ msgstr "Grid rotation for a screening effect (Grid algorithm)."
 msgid "Réglages"
 msgstr "Settings"
 
-#: src/frontend.rs:461
+#: src/frontend.rs:462
 msgid "Réglages déjà par défaut."
 msgstr "Settings already default."
 
@@ -1832,7 +1833,7 @@ msgstr "Custom settings"
 
 #: src/gtk/controls.rs:1137
 #: src/gtk/controls.rs:954
-#: src/gui/ui.rs:777
+#: src/gui/ui.rs:775
 msgid "Réglages rapides"
 msgstr "Quick settings"
 
@@ -1841,8 +1842,8 @@ msgstr "Quick settings"
 msgid "réglages refusés : {e}"
 msgstr "settings rejected: {e}"
 
-#: src/gtk/actions.rs:529
-#: src/gui/app.rs:407
+#: src/gtk/actions.rs:615
+#: src/gui/app.rs:412
 msgid "Réglages réinitialisés."
 msgstr "Settings reset."
 
@@ -1853,7 +1854,7 @@ msgstr "Reset _settings"
 #: src/gtk/controls.rs:894
 #: src/gtk/shortcuts.rs:67
 #: src/gui/palette.rs:113
-#: src/gui/ui.rs:716
+#: src/gui/ui.rs:714
 msgid "Réinitialiser les réglages"
 msgstr "Reset settings"
 
@@ -1863,23 +1864,23 @@ msgstr "Distribution by color and position."
 
 #: src/gtk/controls.rs:397
 #: src/gtk/controls.rs:923
-#: src/gui/ui.rs:1542
-#: src/gui/ui.rs:1561
-#: src/gui/ui.rs:1578
+#: src/gui/ui.rs:1540
+#: src/gui/ui.rs:1559
+#: src/gui/ui.rs:1576
 #: src/gui/ui.rs:65
 msgid "Résultat"
 msgstr "Result"
 
-#: src/frontend.rs:457
+#: src/frontend.rs:458
 msgid "Rétabli."
 msgstr "Restored."
 
 #: src/gui/palette.rs:107
-#: src/gui/ui.rs:608
+#: src/gui/ui.rs:606
 msgid "Rétablir"
 msgstr "Redo"
 
-#: src/gui/ui.rs:602
+#: src/gui/ui.rs:600
 msgid "Rétablir : {} (Ctrl+Y)"
 msgstr "Redo: {} (Ctrl+Y)"
 
@@ -1891,19 +1892,19 @@ msgstr "Redo canceled change (Ctrl+Y)"
 msgid "Rétablir les valeurs par défaut de « {title} »"
 msgstr "Restore default values of \"{title}\""
 
-#: src/gui/ui.rs:617
+#: src/gui/ui.rs:615
 msgid "Rétablir tous les réglages par défaut (Ctrl+R)"
 msgstr "Restore all settings to default (Ctrl+R)"
 
-#: src/main.rs:1125
+#: src/main.rs:1127
 msgid "Sauvegarde (RGBA) : {}"
 msgstr "Save (RGBA): {}"
 
-#: src/main.rs:1149
+#: src/main.rs:1157
 msgid "Sauvegarde : {}"
 msgstr "Save: {}"
 
-#: src/frontend.rs:477
+#: src/frontend.rs:478
 msgid "Sauvegarde annulée."
 msgstr "Save canceled."
 
@@ -1919,18 +1920,18 @@ msgstr "Save preset"
 msgid "Sauvegarder le SVG"
 msgstr "Save SVG"
 
-#: src/gtk/actions.rs:811
+#: src/gtk/actions.rs:873
 #: src/gui/save.rs:241
 msgid "Sauvegardé : {}"
 msgstr "Saved: {}"
 
 #: src/gtk/controls.rs:581
-#: src/gui/ui.rs:801
+#: src/gui/ui.rs:799
 msgid "Sauver le preset…"
 msgstr "Save preset…"
 
 #: src/gtk/controls.rs:732
-#: src/gui/ui.rs:1325
+#: src/gui/ui.rs:1323
 msgid "Screening"
 msgstr "Screening"
 
@@ -1938,20 +1939,20 @@ msgstr "Screening"
 msgid "screening invalide '{other}'. Valeurs valides : am, fm"
 msgstr "invalid screening '{other}'. Valid values: am, fm"
 
-#: src/gtk/actions.rs:548
+#: src/gtk/actions.rs:634
 msgid "Section déjà par défaut."
 msgstr "Section already default."
 
-#: src/gtk/actions.rs:564
+#: src/gtk/actions.rs:650
 msgid "Section réinitialisée."
 msgstr "Section reset."
 
 #: src/gtk/controls.rs:591
-#: src/gui/ui.rs:959
+#: src/gui/ui.rs:957
 msgid "Sensibilité variance"
 msgstr "Variance sensitivity"
 
-#: src/gui/ui.rs:748
+#: src/gui/ui.rs:746
 msgid "Sombre"
 msgstr "Dark"
 
@@ -1961,9 +1962,9 @@ msgstr "colliding outputs to '{}': '{}' and '{}'"
 
 #: src/gtk/controls.rs:398
 #: src/gtk/controls.rs:922
-#: src/gui/ui.rs:1531
-#: src/gui/ui.rs:1553
-#: src/gui/ui.rs:1589
+#: src/gui/ui.rs:1529
+#: src/gui/ui.rs:1551
+#: src/gui/ui.rs:1587
 #: src/gui/ui.rs:66
 msgid "Source"
 msgstr "Source"
@@ -1984,7 +1985,7 @@ msgstr "Lloyd stippling, 1,500 points — the reference render"
 msgid "Stippling fin"
 msgstr "Fine stippling"
 
-#: src/gui/ui.rs:573
+#: src/gui/ui.rs:571
 msgid "Stop"
 msgstr "Stop"
 
@@ -1993,7 +1994,7 @@ msgstr "Stop"
 msgid "Subdivision par contraste : davantage de points là où l'image est détaillée."
 msgstr "Subdivision by contrast: more points where the image is detailed."
 
-#: src/gui/ui.rs:912
+#: src/gui/ui.rs:910
 msgid "Suivant"
 msgstr "Next"
 
@@ -2001,7 +2002,7 @@ msgstr "Next"
 msgid "SVG sauvegarde : {}"
 msgstr "SVG save: {}"
 
-#: src/gtk/actions.rs:809
+#: src/gtk/actions.rs:871
 #: src/gui/save.rs:239
 msgid "SVG sauvegardé : {}"
 msgstr "SVG saved: {}"
@@ -2010,11 +2011,11 @@ msgstr "SVG saved: {}"
 msgid "Séparation de l'image en canaux d'encre, une trame par canal."
 msgstr "Separation of the image into ink channels, one screen per channel."
 
-#: src/filter/params.rs:257
+#: src/filter/params.rs:259
 msgid "table [params] invalide : {}"
 msgstr "invalid [params] table: {}"
 
-#: src/color.rs:217
+#: src/color.rs:384
 msgid "Taille d'image invalide après conversion colorimétrique"
 msgstr "Invalid image size after colorimetric conversion"
 
@@ -2026,7 +2027,7 @@ msgstr ""
 "Sizes obtained by actually encoding the render in each format.\n"
 "“—” : format not measured (image too large for a lossless WebP)."
 
-#: src/gui/ui.rs:1205
+#: src/gui/ui.rs:1203
 msgid "Tirer une nouvelle graine"
 msgstr "Draw a new seed"
 
@@ -2034,7 +2035,7 @@ msgstr "Draw a new seed"
 msgid "Tirer une nouvelle graine et recalculer"
 msgstr "Draw a new seed and recompute"
 
-#: src/gui/ui.rs:1242
+#: src/gui/ui.rs:1240
 msgid "Toujours en pleine résolution"
 msgstr "Always at full resolution"
 
@@ -2043,11 +2044,11 @@ msgstr "Always at full resolution"
 msgid "Tramage de la palette quantifiée"
 msgstr "Dithering of the quantized palette"
 
-#: src/gui/ui.rs:2197
+#: src/gui/ui.rs:2195
 msgid "Tramage ordonné : rendu « pixel art », sans diffusion d'erreur"
 msgstr "Ordered dithering: 'pixel art' rendering, without error diffusion"
 
-#: src/gui/ui.rs:2202
+#: src/gui/ui.rs:2200
 msgid "Tramage ordonné plus fin : motif de trame 8×8"
 msgstr "Finer ordered dithering: 8×8 screen pattern"
 
@@ -2069,7 +2070,7 @@ msgstr "Ink screen: CMYK rosette or dominant colors, offset print style."
 msgid "Trame FM (blue noise)"
 msgstr "FM screen (blue noise)"
 
-#: src/gui/ui.rs:1331
+#: src/gui/ui.rs:1329
 msgid "Trame régulière : le rayon du dot code la couverture d'encre"
 msgstr "Regular screen: dot radius encodes ink coverage"
 
@@ -2077,11 +2078,11 @@ msgstr "Regular screen: dot radius encodes ink coverage"
 msgid "Trame stochastique : c'est la densité qui code l'encre"
 msgstr "Stochastic screen: density encodes ink coverage"
 
-#: src/gui/ui.rs:1339
+#: src/gui/ui.rs:1337
 msgid "Trame stochastique : la densité des dots code la couverture d'encre"
 msgstr "Stochastic screen: dot density encodes ink coverage"
 
-#: src/color.rs:206
+#: src/color.rs:366
 msgid "Transformation colorimétrique échouée : {e:?}"
 msgstr "Colorimetric transform failed: {e:?}"
 
@@ -2090,19 +2091,19 @@ msgid "Une cellule = un point. Rapide et prévisible."
 msgstr "One cell = one point. Fast and predictable."
 
 #: src/gtk/controls.rs:555
-#: src/gui/ui.rs:1777
+#: src/gui/ui.rs:1775
 msgid "Utiliser un exemple"
 msgstr "Use an example"
 
-#: src/filter/params.rs:404
+#: src/filter/params.rs:406
 msgid "variance_sensitivity doit etre dans [0, 1], got {}"
 msgstr "variance_sensitivity must be within [0, 1], got {}"
 
-#: src/gui/ui.rs:1204
+#: src/gui/ui.rs:1202
 msgid "Varier"
 msgstr "Vary"
 
-#: src/filter/params.rs:239
+#: src/filter/params.rs:241
 msgid "version de preset {} non supportée (version actuelle : {})"
 msgstr "unsupported preset version {} (current version: {})"
 
@@ -2143,21 +2144,21 @@ msgstr "Zoom in (+)"
 msgid "Zoomer / Dézoomer"
 msgstr "Zoom in / out"
 
-#: src/frontend.rs:673
+#: src/frontend.rs:674
 msgid "{:.0} Ko"
 msgstr "{:.0} kB"
 
-#: src/frontend.rs:650
-#: src/frontend.rs:669
+#: src/frontend.rs:651
+#: src/frontend.rs:670
 msgid "{:.1} Go"
 msgstr "{:.1} GB"
 
-#: src/frontend.rs:671
+#: src/frontend.rs:672
 msgid "{:.1} Mo"
 msgstr "{:.1} MB"
 
-#: src/gui/ui.rs:2084
-#: src/gui/ui.rs:2135
+#: src/gui/ui.rs:2082
+#: src/gui/ui.rs:2133
 msgid ""
 "{hint}\n"
 "Plage autorisée : {range_label}"
@@ -2169,7 +2170,7 @@ msgstr ""
 msgid "{subtitle} (modifié)"
 msgstr "{subtitle} (modified)"
 
-#: src/filter/params.rs:500
+#: src/filter/params.rs:504
 msgid "{} doit etre fini, got {}"
 msgstr "{} must be finite, got {}"
 
@@ -2181,12 +2182,12 @@ msgstr "{} file(s) could not be processed"
 msgid "{} fichier(s) à traiter"
 msgstr "{} file(s) to process"
 
-#: src/frontend.rs:1084
-#: src/frontend.rs:656
+#: src/frontend.rs:1196
+#: src/frontend.rs:657
 msgid "{} Mo"
 msgstr "{} MB"
 
-#: src/frontend.rs:675
+#: src/frontend.rs:676
 msgid "{} o"
 msgstr "{} B"
 
@@ -2211,11 +2212,11 @@ msgstr "Esc"
 msgid "échec '{}': {}"
 msgstr "failed '{}': {}"
 
-#: src/gui/app.rs:357
+#: src/gui/app.rs:362
 msgid "État annulé"
 msgstr "State undone"
 
-#: src/gui/app.rs:381
+#: src/gui/app.rs:386
 msgid "État rétabli"
 msgstr "State redone"
 

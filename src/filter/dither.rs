@@ -28,7 +28,10 @@
 //! 3/16  5/16  1/16
 //! ```
 
+use crate::filter::cancelled;
+use anyhow::Result;
 use image::{Rgb, RgbImage};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Dithering algorithm applied to palette quantization.
 #[derive(
@@ -112,15 +115,32 @@ const RIEMERSMA_DECAY: f64 = 0.7;
 /// Operates **in place** on the already rendered image. `Dithering::Off`, like
 /// a palette with fewer than two colors, does nothing.
 pub fn apply(dst: &mut RgbImage, palette: &[[u8; 3]], dithering: Dithering) {
+    let never_cancel = AtomicBool::new(false);
+    apply_with_cancel(dst, palette, dithering, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt dithering");
+}
+
+/// Cancellation-aware variant used by interactive RGBA renders.
+pub(crate) fn apply_with_cancel(
+    dst: &mut RgbImage,
+    palette: &[[u8; 3]],
+    dithering: Dithering,
+    cancel: &AtomicBool,
+) -> Result<()> {
     if palette.len() < 2 {
-        return;
+        return Ok(());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
     }
     match dithering {
-        Dithering::Off => {}
-        Dithering::FloydSteinberg => floyd_steinberg(dst, palette),
-        Dithering::Riemersma => riemersma(dst, palette, RIEMERSMA_TAPS, RIEMERSMA_DECAY),
-        Dithering::Bayer4 => ordered(dst, palette, &bayer_matrix(4)),
-        Dithering::Bayer8 => ordered(dst, palette, &bayer_matrix(8)),
+        Dithering::Off => Ok(()),
+        Dithering::FloydSteinberg => floyd_steinberg_with_cancel(dst, palette, cancel),
+        Dithering::Riemersma => {
+            riemersma_with_cancel(dst, palette, RIEMERSMA_TAPS, RIEMERSMA_DECAY, cancel)
+        }
+        Dithering::Bayer4 => ordered_with_cancel(dst, palette, &bayer_matrix(4), cancel),
+        Dithering::Bayer8 => ordered_with_cancel(dst, palette, &bayer_matrix(8), cancel),
     }
 }
 
@@ -213,12 +233,20 @@ pub fn bayer_matrix(n: usize) -> Vec<Vec<u32>> {
 
 /// Ordered dithering: each pixel chooses between its two closest palette
 /// colors, according to the matrix threshold at its position.
-fn ordered(dst: &mut RgbImage, palette: &[[u8; 3]], matrix: &[Vec<u32>]) {
+fn ordered_with_cancel(
+    dst: &mut RgbImage,
+    palette: &[[u8; 3]],
+    matrix: &[Vec<u32>],
+    cancel: &AtomicBool,
+) -> Result<()> {
     let (w, h) = dst.dimensions();
     let side = matrix.len() as u32;
     let levels = (matrix.len() * matrix.len()) as f32;
     let palette_f = palette_f32(palette);
     for y in 0..h {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         for x in 0..w {
             let p = dst.get_pixel(x, y);
             let c = [p[0] as f32, p[1] as f32, p[2] as f32];
@@ -247,6 +275,7 @@ fn ordered(dst: &mut RgbImage, palette: &[[u8; 3]], matrix: &[Vec<u32>]) {
             dst.put_pixel(x, y, Rgb(if along > threshold { second } else { best }));
         }
     }
+    Ok(())
 }
 
 /// Weights of the Riemersma queue: `decay^k` normalized to sum to 1.
@@ -292,11 +321,23 @@ fn riemersma_weights(taps: usize, decay: f64) -> Vec<f64> {
 /// lands on the pixel just below, and not at the start of the next line. This
 /// is also what removes the directional moiré of Floyd-Steinberg, which the
 /// long queue alone is not enough to erase.
+#[cfg(test)]
 fn riemersma(dst: &mut RgbImage, palette: &[[u8; 3]], taps: usize, decay: f64) {
+    let never_cancel = AtomicBool::new(false);
+    riemersma_with_cancel(dst, palette, taps, decay, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt Riemersma dithering");
+}
+
+fn riemersma_with_cancel(
+    dst: &mut RgbImage,
+    palette: &[[u8; 3]],
+    taps: usize,
+    decay: f64,
+    cancel: &AtomicBool,
+) -> Result<()> {
     let (w, h) = dst.dimensions();
     if taps == 0 {
-        floyd_steinberg(dst, palette);
-        return;
+        return floyd_steinberg_with_cancel(dst, palette, cancel);
     }
     let palette_f = palette_f32(palette);
     let weights = riemersma_weights(taps, decay);
@@ -305,6 +346,9 @@ fn riemersma(dst: &mut RgbImage, palette: &[[u8; 3]], taps: usize, decay: f64) {
     // is circular, and it is it, not the column, that defines the length.
     let mut head = 0usize;
     for y in 0..h {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let reverse = y % 2 == 1;
         for step in 0..w {
             let x = if reverse { w - 1 - step } else { step };
@@ -334,6 +378,7 @@ fn riemersma(dst: &mut RgbImage, palette: &[[u8; 3]], taps: usize, decay: f64) {
             head = (head + 1) % taps;
         }
     }
+    Ok(())
 }
 
 /// Quantifies every pixel of `dst` to the provided palette by applying
@@ -341,14 +386,28 @@ fn riemersma(dst: &mut RgbImage, palette: &[[u8; 3]], taps: usize, decay: f64) {
 ///
 /// `palette` is a list of RGB colors; if it holds fewer than two entries,
 /// nothing is done (the render is assumed opaque already).
+#[cfg(test)]
 pub fn floyd_steinberg(dst: &mut RgbImage, palette: &[[u8; 3]]) {
+    let never_cancel = AtomicBool::new(false);
+    floyd_steinberg_with_cancel(dst, palette, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt Floyd-Steinberg dithering");
+}
+
+fn floyd_steinberg_with_cancel(
+    dst: &mut RgbImage,
+    palette: &[[u8; 3]],
+    cancel: &AtomicBool,
+) -> Result<()> {
     if palette.len() < 2 {
-        return;
+        return Ok(());
     }
     let (w, h) = dst.dimensions();
     // Work on a mutable f32 buffer to propagate the error without loss.
     let mut buf: Vec<[f32; 3]> = Vec::with_capacity((w * h) as usize);
     for y in 0..h {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         for x in 0..w {
             let p = dst.get_pixel(x, y);
             buf.push([p[0] as f32, p[1] as f32, p[2] as f32]);
@@ -358,6 +417,9 @@ pub fn floyd_steinberg(dst: &mut RgbImage, palette: &[[u8; 3]]) {
     let palette_f = palette_f32(palette);
 
     for y in 0..h {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         for x in 0..w {
             let cur = &mut buf[idx(x, y)];
             let old = *cur;
@@ -385,6 +447,7 @@ pub fn floyd_steinberg(dst: &mut RgbImage, palette: &[[u8; 3]]) {
             distribute(x as i32 + 1, y as i32 + 1, 1.0 / 16.0);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

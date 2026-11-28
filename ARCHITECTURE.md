@@ -553,10 +553,12 @@ between dots even in sparse zones.
 
 **Complexity:** O(W×H)
 
-1. Divide the image into square cells of size `cell = W / cols`.
+1. Divide the image into cells of size `cell = W / cols`; the last column absorbs
+   the horizontal remainder and `ceil(H / cell)` rows cover the bottom edge.
 2. For each cell: calculate average color and average density.
-3. Emit a point at the cell center.
-4. Radius capped to `cell/2 × 0.8` (80% of half-cell).
+3. Emit a point at the cell center. With rotation, generate the lattice over the
+   rotated canvas bounding box so edge/corner cells are not dropped.
+4. Radius smoothly capped by `cell/2 × (1 - grid_gap)`.
 
 **Characteristic:** fixed and regular spatial distribution. Only radius varies.
 Fast, useful as a reference.
@@ -806,13 +808,14 @@ writes, export and presets):
   resolution runs. The result is only `result_is_final` once that pass lands:
   image and SVG export stay disabled while it is stale.
 - **Long operations stay off the UI thread**: image decoding (including the
-  ICC transform), PNG/WebP encoding and SVG generation run in workers and
-  publish through a generation-checked slot/channel. Only the state swap and
-  the notification happen on the UI thread. Each loader carries a generation,
-  so opening three images quickly cannot let the first one overwrite the last.
+  ICC transform), density computation, PNG/WebP encoding and SVG generation run
+  in workers. Publications carry a generation checked under the slot lock (egui)
+  or in the channel consumer (GTK), so an old loader cannot overwrite a newer
+  result. RGBA/Halftone and density workers also carry cancellation tokens.
 - **Density map is indexed by scale**: `State.density_scale` records the scale
   the cache was computed at; a half-resolution density map is never reused by a
-  full-resolution pass (the sizes do not match).
+  full-resolution pass. GTK coalesces variance-slider ticks into the shared
+  debounce and downsamples inside the worker rather than on the UI thread.
 - **Built-in presets** live in the library (`filter::builtin_presets()`, tested:
   each one passes `validate_params` and a TOML round trip). Both front-ends
   offer the list on top of TOML files.
@@ -992,7 +995,8 @@ State (Rc<RefCell<..>>) + Widgets     filter::apply_with_progress(…, publish)
 ```
 
 - `State` is built around a **generation counter**: an obsolete worker never
-  publishes (`is_current`), be it a result, a progress update or an error.
+  publishes (`is_current`), be it a result, a progress update or an error. Stop
+  also clears pending debounce/finalization timers and blocks late publication.
 - Any state write from a GTK callback releases its `borrow` **before** touching
   a widget: GTK setters emit synchronous signals whose handlers call
   `state.borrow()` (this caused "already mutably borrowed" aborts).

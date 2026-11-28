@@ -1,8 +1,11 @@
+use crate::filter::cancelled;
 use crate::filter::params::{Dot, DotShape, FilterParams};
 use crate::filter::util::update_centers;
+use anyhow::Result;
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use rayon::prelude::*;
 use std::f32::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // ─── Common render ────────────────────────────────────────────────────────────
 
@@ -19,8 +22,11 @@ const AA_STEP: f32 = 1.0 / AA_SS as f32;
 ///
 /// Pretest of the 4 corners of the pixel: for a convex shape,
 ///   - 4 corners inside ⇒ fully covered pixel (fast path).
-///   - 4 corners outside + centroid outside ⇒ fully uncovered pixel (skip).
-///   - otherwise ⇒ 4×4 supersampling (slow path ≈ edge pixels).
+///   - otherwise ⇒ 4×4 supersampling.
+///
+/// Four outside corners plus an outside centroid do **not** prove that a convex
+/// shape misses the pixel: a thin ellipse or polygon can cross between those
+/// five probes and still contain sub-pixel samples.
 ///
 /// `cx`, `cy`: float position of the dot center in image coords.
 #[inline]
@@ -41,10 +47,6 @@ where
     if c00 && c10 && c01 && c11 {
         return AA_TOTAL;
     }
-    if !c00 && !c10 && !c01 && !c11 && !inside(lx_lo + 0.5, ly_lo + 0.5) {
-        return 0;
-    }
-
     let mut count = 0u32;
     for sy in 0..AA_SS {
         let ly = ly_lo + (sy as f32 + 0.5) * AA_STEP;
@@ -278,28 +280,109 @@ pub(crate) fn point_in_regular_polygon(px: f32, py: f32, r: f32, n: usize) -> bo
     d <= dist_to_edge
 }
 
-/// K-means over the colors of the `dots`, returning `n` centers in f32.
+#[inline]
+fn color_distance_sq(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    let dr = a[0] - b[0];
+    let dg = a[1] - b[1];
+    let db = a[2] - b[2];
+    dr * dr + dg * dg + db * db
+}
+
+/// Deterministic farthest-point initialization (the deterministic form of
+/// k-means++). Start with the most frequent color, then repeatedly choose the
+/// unique color farthest from every chosen center. Ties keep the first color in
+/// order of appearance, so no RNG or hash iteration order can affect a preset.
+fn diverse_initial_centers(
+    unique_colors: &[[u8; 3]],
+    dot_to_unique: &[usize],
+    n: usize,
+) -> Vec<[f32; 3]> {
+    let mut frequencies = vec![0usize; unique_colors.len()];
+    for &idx in dot_to_unique {
+        frequencies[idx] += 1;
+    }
+    let mut first = 0usize;
+    for idx in 1..unique_colors.len() {
+        if frequencies[idx] > frequencies[first] {
+            first = idx;
+        }
+    }
+    let color = unique_colors[first];
+    let mut centers = vec![[color[0] as f32, color[1] as f32, color[2] as f32]];
+    let mut nearest = vec![f32::INFINITY; unique_colors.len()];
+
+    while centers.len() < n {
+        let last = centers.last().expect("initial center exists");
+        for (idx, &color) in unique_colors.iter().enumerate() {
+            let candidate = [color[0] as f32, color[1] as f32, color[2] as f32];
+            nearest[idx] = nearest[idx].min(color_distance_sq(last, &candidate));
+        }
+        let mut best = 0usize;
+        let mut best_distance = f32::NEG_INFINITY;
+        for (idx, &distance) in nearest.iter().enumerate() {
+            if distance > best_distance {
+                best = idx;
+                best_distance = distance;
+            }
+        }
+        let color = unique_colors[best];
+        centers.push([color[0] as f32, color[1] as f32, color[2] as f32]);
+    }
+    centers
+}
+
+/// Reseeds empty clusters onto unique colors farthest from the currently
+/// occupied centers. Already reseeded centers participate in later distance
+/// searches, preventing two empty clusters from receiving the same color.
+fn reinitialize_empty_centers(centers: &mut [[f32; 3]], unique_colors: &[[u8; 3]], counts: &[u64]) {
+    let mut occupied = counts.iter().map(|&count| count > 0).collect::<Vec<_>>();
+    for empty in 0..centers.len() {
+        if occupied[empty] {
+            continue;
+        }
+        let mut best = 0usize;
+        let mut best_distance = f32::NEG_INFINITY;
+        for (idx, &color) in unique_colors.iter().enumerate() {
+            let candidate = [color[0] as f32, color[1] as f32, color[2] as f32];
+            let distance = centers
+                .iter()
+                .zip(&occupied)
+                .filter(|(_, is_occupied)| **is_occupied)
+                .map(|(center, _)| color_distance_sq(center, &candidate))
+                .fold(f32::INFINITY, f32::min);
+            if distance > best_distance {
+                best = idx;
+                best_distance = distance;
+            }
+        }
+        if best_distance.is_finite() && best_distance > 0.0 {
+            let color = unique_colors[best];
+            centers[empty] = [color[0] as f32, color[1] as f32, color[2] as f32];
+            occupied[empty] = true;
+        }
+    }
+}
+
+/// K-means over the colors of the `dots`, returning up to `n` centers in f32.
 /// Common factor between `quantize_dots` (nearest-color mapping) and
 /// `quantize_palette_centers` (centers alone, for dithering).
 fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
-    if dots.is_empty() || n >= dots.len() {
+    if dots.is_empty() || n == 0 {
         return Vec::new();
     }
-    // Initialization: uniform subsampling of the dots as centers
-    let step = dots.len() / n;
-    let mut centers: Vec<[f32; 3]> = (0..n)
-        .map(|i| {
-            let c = dots[i * step].color;
-            [c[0] as f32, c[1] as f32, c[2] as f32]
-        })
-        .collect();
-
     // The colors of the dots do not change between iterations: they are
     // deduplicated once and the closest center is searched only once per
     // unique color. The distance only depends on the color, so the result
     // stays bit-for-bit identical to a per-dot search, but repeating `n`
     // multiplications for identical colors is avoided.
     let (unique_colors, dot_to_unique) = unique_dot_colors(dots);
+    if n >= unique_colors.len() {
+        return unique_colors
+            .iter()
+            .map(|&color| [color[0] as f32, color[1] as f32, color[2] as f32])
+            .collect();
+    }
+    let mut centers = diverse_initial_centers(&unique_colors, &dot_to_unique, n);
 
     // Stop early when the color centers have converged.
     for _ in 0..10 {
@@ -309,16 +392,11 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
         let best_per_unique: Vec<usize> = unique_colors
             .iter()
             .map(|&color| {
-                let cr = color[0] as f32;
-                let cg = color[1] as f32;
-                let cb = color[2] as f32;
+                let candidate = [color[0] as f32, color[1] as f32, color[2] as f32];
                 let mut best = 0usize;
                 let mut best_dist = f32::INFINITY;
                 for (i, c) in centers.iter().enumerate() {
-                    let dr = c[0] - cr;
-                    let dg = c[1] - cg;
-                    let db = c[2] - cb;
-                    let d = dr * dr + dg * dg + db * db;
+                    let d = color_distance_sq(c, &candidate);
                     if d < best_dist {
                         best_dist = d;
                         best = i;
@@ -343,7 +421,11 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
             counts[best] += 1;
         }
 
-        if update_centers(&mut centers, &sums, &counts, 0.5) {
+        let has_empty = counts.contains(&0);
+        let converged = update_centers(&mut centers, &sums, &counts, 0.5);
+        if has_empty {
+            reinitialize_empty_centers(&mut centers, &unique_colors, &counts);
+        } else if converged {
             break;
         }
     }
@@ -463,6 +545,30 @@ pub(crate) fn soft_cap_radius(r: f32, cap: f32) -> f32 {
 /// Otherwise the initial background is `bg_color` opaque (identical to `render`
 /// but in RGBA).
 pub fn render_rgba(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> RgbaImage {
+    let never_cancel = AtomicBool::new(false);
+    render_rgba_impl(src, dots, params, Some(&never_cancel))
+        .expect("a disabled cancellation token cannot interrupt RGBA rendering")
+}
+
+/// Cancellation-aware RGBA renderer used by the interactive frontends.
+pub(crate) fn render_rgba_with_cancel(
+    src: &RgbImage,
+    dots: &[Dot],
+    params: &FilterParams,
+    cancel: &AtomicBool,
+) -> Result<RgbaImage> {
+    render_rgba_impl(src, dots, params, Some(cancel))
+}
+
+fn render_rgba_impl(
+    src: &RgbImage,
+    dots: &[Dot],
+    params: &FilterParams,
+    cancel: Option<&AtomicBool>,
+) -> Result<RgbaImage> {
+    if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
+        return Err(cancelled());
+    }
     let (w, h) = src.dimensions();
     let bg_pixel = if params.transparent {
         Rgba([
@@ -498,7 +604,7 @@ pub fn render_rgba(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> RgbaI
     let mut sorted: Vec<&Dot> = dots_to_draw.iter().collect();
     sorted.sort_unstable_by(|a, b| b.radius.total_cmp(&a.radius));
 
-    draw_sorted_bands_rgba(&mut dst, &sorted, params.dot_shape);
+    draw_sorted_bands_rgba(&mut dst, &sorted, params.dot_shape, cancel)?;
 
     if !dither_palette.is_empty() {
         // The dithering works on RGB; the already computed alpha is preserved.
@@ -506,7 +612,13 @@ pub fn render_rgba(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> RgbaI
             let p = dst.get_pixel(x, y);
             Rgb([p[0], p[1], p[2]])
         });
-        crate::filter::dither::apply(&mut rgb, dither_palette, params.dithering);
+        let never_cancel = AtomicBool::new(false);
+        crate::filter::dither::apply_with_cancel(
+            &mut rgb,
+            dither_palette,
+            params.dithering,
+            cancel.unwrap_or(&never_cancel),
+        )?;
         for (x, y, pixel) in rgb.enumerate_pixels() {
             if dst.get_pixel(x, y)[3] != 0 {
                 let out = dst.get_pixel_mut(x, y);
@@ -516,14 +628,23 @@ pub fn render_rgba(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> RgbaI
             }
         }
     }
-    dst
+    Ok(dst)
 }
 
 /// Draws the RGBA dots in parallel horizontal bands (by radius).
 /// Each band applies the dots in the global order (decreasing radius) while
 /// bounding the pixels to its own lines — a result identical to sequential
 /// drawing.
-fn draw_sorted_bands_rgba(dst: &mut RgbaImage, sorted: &[&Dot], shape: DotShape) {
+fn draw_sorted_bands_rgba(
+    dst: &mut RgbaImage,
+    sorted: &[&Dot],
+    shape: DotShape,
+    cancel: Option<&AtomicBool>,
+) -> Result<()> {
+    if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
+        return Err(cancelled());
+    }
+    let interrupted = AtomicBool::new(false);
     let (w, h) = dst.dimensions();
     let stride = w as usize * 4;
     let n_bands = (rayon::current_num_threads().max(1) * 4)
@@ -534,9 +655,21 @@ fn draw_sorted_bands_rgba(dst: &mut RgbaImage, sorted: &[&Dot], shape: DotShape)
     raw.par_chunks_mut(band_rows * stride)
         .enumerate()
         .for_each(|(b, band)| {
+            if interrupted.load(Ordering::Relaxed)
+                || cancel.is_some_and(|token| token.load(Ordering::Relaxed))
+            {
+                interrupted.store(true, Ordering::Relaxed);
+                return;
+            }
             let y0 = b * band_rows;
             let y1 = y0.saturating_add(band_rows).min(h as usize);
             for dot in sorted {
+                if interrupted.load(Ordering::Relaxed)
+                    || cancel.is_some_and(|token| token.load(Ordering::Relaxed))
+                {
+                    interrupted.store(true, Ordering::Relaxed);
+                    return;
+                }
                 if dot.radius <= 0.0 {
                     continue;
                 }
@@ -556,6 +689,11 @@ fn draw_sorted_bands_rgba(dst: &mut RgbaImage, sorted: &[&Dot], shape: DotShape)
                 );
             }
         });
+    if interrupted.load(Ordering::Relaxed) {
+        Err(cancelled())
+    } else {
+        Ok(())
+    }
 }
 
 /// RGBA blend ("over" operator on alpha) of a pixel (same formula as the
@@ -657,6 +795,7 @@ fn blend_multiply_coverage(
     p[3] = (out_a * 255.0 + 0.5) as u8;
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_dot_halftone(
     dst: &mut RgbaImage,
     cx_f: f32,
@@ -665,7 +804,8 @@ fn draw_dot_halftone(
     ink: [u8; 3],
     shape: DotShape,
     transparent: bool,
-) {
+    cancel: &AtomicBool,
+) -> Result<()> {
     let (iw, ih) = dst.dimensions();
 
     let bbox = match shape {
@@ -685,13 +825,16 @@ fn draw_dot_halftone(
     let py_min = ((cy_f - b).ceil() as i32).max(0);
     let py_max = ((cy_f + b).floor() as i32).min(ih as i32 - 1);
     if px_min > px_max || py_min > py_max {
-        return;
+        return Ok(());
     }
 
     match shape {
         DotShape::Circle => {
             let r2 = r_f * r_f;
             for py in py_min..=py_max {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(cancelled());
+                }
                 for px in px_min..=px_max {
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| lx * lx + ly * ly <= r2);
                     if cov > 0 {
@@ -702,6 +845,9 @@ fn draw_dot_halftone(
         }
         DotShape::Square => {
             for py in py_min..=py_max {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(cancelled());
+                }
                 for px in px_min..=px_max {
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
                         lx.abs() <= r_f && ly.abs() <= r_f
@@ -718,6 +864,9 @@ fn draw_dot_halftone(
             let ang = angle_deg * PI / 180.0;
             let (cos_a, sin_a) = (ang.cos(), ang.sin());
             for py in py_min..=py_max {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(cancelled());
+                }
                 for px in px_min..=px_max {
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
                         let rx = lx * cos_a + ly * sin_a;
@@ -733,6 +882,9 @@ fn draw_dot_halftone(
         DotShape::RegularPolygon { sides } => {
             let n = sides.max(3) as usize;
             for py in py_min..=py_max {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(cancelled());
+                }
                 for px in px_min..=px_max {
                     let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
                         point_in_regular_polygon(lx, ly, r_f, n)
@@ -744,12 +896,37 @@ fn draw_dot_halftone(
             }
         }
     }
+    Ok(())
 }
 
 /// Halftone rendering: starts from the paper (bg_color, or white if
 /// multiplicative), and applies every dot in multiply mode. The order does not
 /// matter (commutative). The uncovered pixels stay paper.
 pub fn render_halftone(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> RgbaImage {
+    let never_cancel = AtomicBool::new(false);
+    render_halftone_impl(src, dots, params, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt halftone rendering")
+}
+
+/// Cancellation-aware halftone compositor.
+pub(crate) fn render_halftone_with_cancel(
+    src: &RgbImage,
+    dots: &[Dot],
+    params: &FilterParams,
+    cancel: &AtomicBool,
+) -> Result<RgbaImage> {
+    render_halftone_impl(src, dots, params, cancel)
+}
+
+fn render_halftone_impl(
+    src: &RgbImage,
+    dots: &[Dot],
+    params: &FilterParams,
+    cancel: &AtomicBool,
+) -> Result<RgbaImage> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
     let (w, h) = src.dimensions();
     // Paper: in halftone white is the default starting point (multiply does not
     // work on black). If the user has explicitly requested a color, it is used.
@@ -768,6 +945,9 @@ pub fn render_halftone(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> R
     // No sorting needed: multiply is commutative. But the generation order
     // (per channel) is kept for consistency with the Jest-like tests.
     for dot in dots {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         if dot.radius <= 0.0 {
             continue;
         }
@@ -779,14 +959,33 @@ pub fn render_halftone(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> R
             dot.color,
             params.dot_shape,
             params.transparent,
-        );
+            cancel,
+        )?;
     }
-    dst
+    Ok(dst)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coverage_aa_does_not_skip_a_fine_circle_between_the_old_probes() {
+        let r2 = 0.25f32.powi(2);
+        let coverage = coverage_aa(0, 0, 0.25, 0.25, |lx, ly| lx * lx + ly * ly <= r2);
+        // The four corners and the pixel center are outside, but the four
+        // sub-samples nearest (0.25, 0.25) are inside.
+        assert_eq!(coverage, 4);
+    }
+
+    #[test]
+    fn coverage_aa_does_not_skip_a_fine_ellipse_between_the_old_probes() {
+        let (a, b) = (0.35f32, 0.18f32);
+        let coverage = coverage_aa(0, 0, 0.25, 0.25, |lx, ly| {
+            (lx / a).powi(2) + (ly / b).powi(2) <= 1.0
+        });
+        assert_eq!(coverage, 4);
+    }
 
     #[test]
     fn soft_cap_is_monotone_and_tends_towards_the_cap() {
@@ -807,33 +1006,35 @@ mod tests {
         assert!(soft_cap_radius(10.0, 10.0) > 8.0);
     }
 
-    /// Old implementation (iterator + `min_by`) kept as a reference to verify
-    /// that the deduplicated optimization stays bit-for-bit identical.
+    /// Per-dot assignment reference used to verify that deduplicating the
+    /// assignment search stays bit-for-bit identical. Initialization and empty
+    /// cluster reseeding are shared deliberately; this test targets the sums.
     fn compute_centers_reference(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
-        if dots.is_empty() || n >= dots.len() {
+        if dots.is_empty() || n == 0 {
             return Vec::new();
         }
-        let step = dots.len() / n;
-        let mut centers: Vec<[f32; 3]> = (0..n)
-            .map(|i| {
-                let c = dots[i * step].color;
-                [c[0] as f32, c[1] as f32, c[2] as f32]
-            })
-            .collect();
+        let (unique_colors, dot_to_unique) = unique_dot_colors(dots);
+        if n >= unique_colors.len() {
+            return unique_colors
+                .iter()
+                .map(|&color| [color[0] as f32, color[1] as f32, color[2] as f32])
+                .collect();
+        }
+        let mut centers = diverse_initial_centers(&unique_colors, &dot_to_unique, n);
 
         for _ in 0..10 {
             let mut sums = vec![[0f64; 3]; n];
             let mut counts = vec![0u64; n];
             for dot in dots {
+                let candidate = [
+                    dot.color[0] as f32,
+                    dot.color[1] as f32,
+                    dot.color[2] as f32,
+                ];
                 let best = centers
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| {
-                        let dr = c[0] - dot.color[0] as f32;
-                        let dg = c[1] - dot.color[1] as f32;
-                        let db = c[2] - dot.color[2] as f32;
-                        (i, dr * dr + dg * dg + db * db)
-                    })
+                    .map(|(i, center)| (i, color_distance_sq(center, &candidate)))
                     .min_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(i, _)| i)
                     .unwrap_or(0);
@@ -843,25 +1044,11 @@ mod tests {
                 counts[best] += 1;
             }
 
-            let mut converged = true;
-            for i in 0..n {
-                let cnt = counts[i] as f64;
-                if cnt > 0.0 {
-                    let new_center = [
-                        (sums[i][0] / cnt) as f32,
-                        (sums[i][1] / cnt) as f32,
-                        (sums[i][2] / cnt) as f32,
-                    ];
-                    let shift = (new_center[0] - centers[i][0]).powi(2)
-                        + (new_center[1] - centers[i][1]).powi(2)
-                        + (new_center[2] - centers[i][2]).powi(2);
-                    if shift > 0.5 {
-                        converged = false;
-                    }
-                    centers[i] = new_center;
-                }
-            }
-            if converged {
+            let has_empty = counts.contains(&0);
+            let converged = update_centers(&mut centers, &sums, &counts, 0.5);
+            if has_empty {
+                reinitialize_empty_centers(&mut centers, &unique_colors, &counts);
+            } else if converged {
                 break;
             }
         }
@@ -908,6 +1095,91 @@ mod tests {
             assert_eq!(optimized.len(), reference.len(), "taille pour n={n}");
             for (a, b) in optimized.iter().zip(&reference) {
                 assert_eq!(a, b, "centres divergents pour n={n}");
+            }
+        }
+    }
+
+    #[test]
+    fn palette_four_keeps_black_red_green_and_blue() {
+        let mut dots = Vec::with_capacity(999);
+        for _ in 0..750 {
+            dots.push(dot(0.0, 0.0, [0, 0, 0]));
+        }
+        for _ in 0..83 {
+            dots.push(dot(1.0, 0.0, [255, 0, 0]));
+            dots.push(dot(2.0, 0.0, [0, 255, 0]));
+            dots.push(dot(3.0, 0.0, [0, 0, 255]));
+        }
+        assert_eq!(dots.len(), 999);
+
+        let quantized = quantize_dots(&dots, 4);
+        let colors = quantized
+            .iter()
+            .map(|dot| dot.color)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            colors,
+            [[0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255]]
+                .into_iter()
+                .collect()
+        );
+
+        let first = compute_centers(&dots, 4);
+        let second = compute_centers(&dots, 4);
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(
+                [a[0].to_bits(), a[1].to_bits(), a[2].to_bits()],
+                [b[0].to_bits(), b[1].to_bits(), b[2].to_bits()],
+                "initialisation non déterministe"
+            );
+        }
+    }
+
+    #[test]
+    fn diverse_initialization_is_deterministic_with_more_colors_than_centers() {
+        let dots = (0..64u8)
+            .map(|value| {
+                dot(
+                    value as f32,
+                    value as f32,
+                    [value, value.wrapping_mul(3), value.wrapping_mul(7)],
+                )
+            })
+            .collect::<Vec<_>>();
+        let first = compute_centers(&dots, 4);
+        let second = compute_centers(&dots, 4);
+        assert_eq!(first.len(), 4);
+        for (a, b) in first.iter().zip(&second) {
+            assert_eq!(
+                [a[0].to_bits(), a[1].to_bits(), a[2].to_bits()],
+                [b[0].to_bits(), b[1].to_bits(), b[2].to_bits()]
+            );
+        }
+        for i in 0..first.len() {
+            for j in i + 1..first.len() {
+                assert!(color_distance_sq(&first[i], &first[j]) > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_clusters_are_reseeded_on_distinct_far_colors() {
+        let unique = [
+            [0, 0, 0],
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [255, 255, 255],
+        ];
+        let mut centers = vec![[0.0f32; 3]; 4];
+        reinitialize_empty_centers(&mut centers, &unique, &[2, 0, 0, 0]);
+
+        for i in 0..centers.len() {
+            for j in i + 1..centers.len() {
+                assert!(
+                    color_distance_sq(&centers[i], &centers[j]) > 0.0,
+                    "clusters vides réinitialisés sur la même couleur : {centers:?}"
+                );
             }
         }
     }

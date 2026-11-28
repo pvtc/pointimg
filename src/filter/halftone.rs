@@ -12,10 +12,13 @@
 //! transmission mask), not an additive "over", so as to reproduce the
 //! subtractive mixing of inks on white paper correctly.
 
+use crate::filter::cancelled;
 use crate::filter::params::Dot;
 use crate::filter::util::update_centers;
+use anyhow::Result;
 use image::{ImageBuffer, Pixel, Rgb, Rgb32FImage, RgbImage};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // ─── Public API types (they live here, referenced by params.rs) ───────────────
 
@@ -82,9 +85,11 @@ pub struct HalftoneConfig<'a> {
     pub screen_frequency: f32,
     #[allow(dead_code)]
     pub dot_shape: crate::filter::params::DotShape,
-    /// Minimum halftone dot radius (fraction of `min(W,H)`).
+    /// Minimum halftone dot radius (fraction of `min(W,H)`). The effective
+    /// minimum is capped at the effective maximum for the current screen step.
     pub min_radius_ratio: f32,
-    /// Maximum halftone dot radius (fraction of the screen step). > 1.0 → the dots touch.
+    /// Maximum halftone dot radius (fraction of the screen step). The effective
+    /// maximum is capped at one screen step (half a step in FM mode).
     pub max_dot_ratio: f32,
     /// RNG seed for FM screening (determinism).
     pub rng_seed: Option<u64>,
@@ -99,29 +104,60 @@ pub struct HalftoneConfig<'a> {
 /// Every dot carries the color of its channel: when rendering, multiply will
 /// simulate the subtractive absorption.
 pub(crate) fn dots_halftone(src: &RgbImage, cfg: &HalftoneConfig) -> Vec<Dot> {
+    let never_cancel = AtomicBool::new(false);
+    dots_halftone_with_cancel(src, cfg, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt halftone placement")
+}
+
+/// Halftone placement with cancellation checks between pixels, rows and inks.
+pub(crate) fn dots_halftone_with_cancel(
+    src: &RgbImage,
+    cfg: &HalftoneConfig,
+    cancel: &AtomicBool,
+) -> Result<Vec<Dot>> {
     let channels = match cfg.mode {
-        HalftoneMode::Off => return Vec::new(),
-        HalftoneMode::Cmyk { angles } => separate_cmyk(src, *angles),
+        HalftoneMode::Off => return Ok(Vec::new()),
+        HalftoneMode::Cmyk { angles } => separate_cmyk(src, *angles, cancel)?,
         HalftoneMode::Dominant { n, base_angle_deg } => {
-            separate_dominant(src, *n, *base_angle_deg, cfg.rng_seed)
+            separate_dominant(src, *n, *base_angle_deg, cfg.rng_seed, cancel)?
         }
     };
     let mut out = Vec::new();
-    for ch in channels {
+    for channel in channels {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let dots = match cfg.screening {
-            Screening::Am => screen_am(src, ch, cfg),
-            Screening::Fm => screen_fm(src, ch, cfg),
+            Screening::Am => {
+                screen_am_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
+            }
+            Screening::Fm => {
+                screen_fm_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
+            }
         };
         out.extend(dots);
     }
-    out
+    Ok(out)
 }
 
 /// High-precision CMYK separation for gamma-corrected halftone rendering.
 /// Dominant-color screening keeps the historical RGB8 path for now because its
 /// palette extraction is intentionally defined in display RGB space.
 pub(crate) fn dots_halftone_linear(src: &Rgb32FImage, cfg: &HalftoneConfig) -> Vec<Dot> {
+    let never_cancel = AtomicBool::new(false);
+    dots_halftone_linear_with_cancel(src, cfg, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt linear halftone placement")
+}
+
+pub(crate) fn dots_halftone_linear_with_cancel(
+    src: &Rgb32FImage,
+    cfg: &HalftoneConfig,
+    cancel: &AtomicBool,
+) -> Result<Vec<Dot>> {
     let HalftoneMode::Cmyk { angles } = cfg.mode else {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let rgb = RgbImage::from_fn(src.width(), src.height(), |x, y| {
             let p = src.get_pixel(x, y);
             Rgb([
@@ -130,26 +166,33 @@ pub(crate) fn dots_halftone_linear(src: &Rgb32FImage, cfg: &HalftoneConfig) -> V
                 (p[2].clamp(0.0, 1.0) * 255.0).round() as u8,
             ])
         });
-        return dots_halftone(&rgb, cfg);
+        return dots_halftone_with_cancel(&rgb, cfg, cancel);
     };
-    let channels = separate_cmyk_linear(src, *angles);
+    let channels = separate_cmyk_linear(src, *angles, cancel)?;
     let mut out = Vec::new();
     for channel in channels {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let dots = match cfg.screening {
-            Screening::Am => screen_am_dimensions(src.width(), src.height(), channel, cfg),
-            Screening::Fm => screen_fm_dimensions(src.width(), src.height(), channel, cfg),
+            Screening::Am => {
+                screen_am_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
+            }
+            Screening::Fm => {
+                screen_fm_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
+            }
         };
         out.extend(dots);
     }
-    out
+    Ok(out)
 }
 
 // ─── CMYK separation ─────────────────────────────────────────────────────────
 
 /// RGB → CMYK conversion with simple Under Color Removal (UCR):
 /// when C+M+Y ≥ threshold, the neutral component (min(C,M,Y)) is replaced with Black.
-fn separate_cmyk(src: &RgbImage, angles: [f32; 4]) -> Vec<InkChannel> {
-    separate_cmyk_impl(src, angles, |p| {
+fn separate_cmyk(src: &RgbImage, angles: [f32; 4], cancel: &AtomicBool) -> Result<Vec<InkChannel>> {
+    separate_cmyk_impl(src, angles, cancel, |p| {
         [
             p[0] as f32 / 255.0,
             p[1] as f32 / 255.0,
@@ -159,8 +202,12 @@ fn separate_cmyk(src: &RgbImage, angles: [f32; 4]) -> Vec<InkChannel> {
 }
 
 /// Same separation on a linear-light `f32` image (gamma-corrected pipeline).
-fn separate_cmyk_linear(src: &Rgb32FImage, angles: [f32; 4]) -> Vec<InkChannel> {
-    separate_cmyk_impl(src, angles, |p| {
+fn separate_cmyk_linear(
+    src: &Rgb32FImage,
+    angles: [f32; 4],
+    cancel: &AtomicBool,
+) -> Result<Vec<InkChannel>> {
+    separate_cmyk_impl(src, angles, cancel, |p| {
         [
             p[0].clamp(0.0, 1.0),
             p[1].clamp(0.0, 1.0),
@@ -174,8 +221,9 @@ fn separate_cmyk_linear(src: &Rgb32FImage, angles: [f32; 4]) -> Vec<InkChannel> 
 fn separate_cmyk_impl<P>(
     src: &ImageBuffer<P, Vec<P::Subpixel>>,
     angles: [f32; 4],
+    cancel: &AtomicBool,
     to_rgb: impl Fn(&P) -> [f32; 3],
-) -> Vec<InkChannel>
+) -> Result<Vec<InkChannel>>
 where
     P: Pixel,
 {
@@ -192,6 +240,9 @@ where
     const UCR_THRESHOLD: f32 = 0.30;
 
     for idx in 0..n {
+        if idx.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let p = src.get_pixel(idx as u32 % w, idx as u32 / w);
         let [r, g, b] = to_rgb(p);
         let k_inv = r.max(g).max(b);
@@ -221,7 +272,7 @@ where
         k_cov[idx] = cov_u8(k);
     }
 
-    vec![
+    Ok(vec![
         InkChannel {
             color: [0, 255, 255],
             angle_deg: angles[0],
@@ -242,7 +293,7 @@ where
             angle_deg: angles[3],
             coverage: k_cov,
         },
-    ]
+    ])
 }
 
 // ─── Dominant color separation (k-means) ──────────────────────────────────────
@@ -375,7 +426,8 @@ fn separate_dominant(
     n: usize,
     base_angle_deg: f32,
     _rng_seed: Option<u64>,
-) -> Vec<InkChannel> {
+    cancel: &AtomicBool,
+) -> Result<Vec<InkChannel>> {
     let (w, h) = src.dimensions();
     let n_pixels = (w as usize) * (h as usize);
     let n = n.max(2);
@@ -383,7 +435,7 @@ fn separate_dominant(
     let (unique, mapping) = unique_pixel_colors(src);
     let colors = compute_dominant_centers_dedup(&unique, &mapping, n, _rng_seed);
     if colors.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let centers_f: Vec<[f32; 3]> = colors
         .iter()
@@ -400,6 +452,9 @@ fn separate_dominant(
     // similarity (1 - normalized_distance). u8 maps (÷4 memory).
     let mut coverages: Vec<Vec<u8>> = (0..n).map(|_| vec![0u8; n_pixels]).collect();
     for (idx, &u) in mapping.iter().enumerate() {
+        if idx.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         let ui = u as usize;
         let best = best_per_unique[ui] as usize;
         let c = centers_f[best];
@@ -421,13 +476,13 @@ fn separate_dominant(
         .map(|i| base_angle_deg + (i as f32) * 180.0 / n as f32)
         .collect::<Vec<_>>();
 
-    (0..n)
+    Ok((0..n)
         .map(|i| InkChannel {
             color: colors[i],
             angle_deg: angles[i],
             coverage: std::mem::take(&mut coverages[i]),
         })
-        .collect()
+        .collect())
 }
 
 // ─── AM screening (rosette) ──────────────────────────────────────────────────
@@ -435,12 +490,6 @@ fn separate_dominant(
 // For every channel, a rotated grid centered on the image is generated at the
 // `screen_frequency` step, then one dot is emitted per grid intersection.
 // The radius is proportional to the mean coverage inside the cell.
-
-#[allow(clippy::too_many_lines)]
-fn screen_am(src: &RgbImage, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<Dot> {
-    let (w, h) = src.dimensions();
-    screen_am_dimensions(w, h, channel, cfg)
-}
 
 /// Screen step in pixels, bounded by the image scale.
 ///
@@ -450,7 +499,64 @@ fn screen_step(img_min: f32, frequency: f32) -> f32 {
     (img_min / frequency).clamp(2.0, img_min.max(2.0))
 }
 
+/// Effective AM/FM radius bounds in pixels. The two user ratios have different
+/// units, so comparing them directly is meaningless: at a high screen frequency
+/// `min_ratio × min(W,H)` can be much larger than `max_dot_ratio × step`.
+/// Clamp the minimum to the maximum *after* converting both to pixels, and keep
+/// the maximum within the screen/canvas scale.
+fn screen_radius_bounds(
+    img_min: f32,
+    step: f32,
+    cfg: &HalftoneConfig,
+    max_step_fraction: f32,
+) -> (f32, f32) {
+    let img_min = img_min.max(0.0);
+    let step = step.max(0.0);
+    let min_ratio = if cfg.min_radius_ratio.is_finite() {
+        cfg.min_radius_ratio.max(0.0)
+    } else {
+        0.0
+    };
+    let max_ratio = if cfg.max_dot_ratio.is_finite() {
+        cfg.max_dot_ratio.max(0.0)
+    } else {
+        0.0
+    };
+    let radius_limit = step.min(img_min).max(1.0) * max_step_fraction.clamp(0.0, 1.0);
+    let r_max = (max_ratio * step).min(radius_limit).max(0.0);
+    let r_min = (min_ratio * img_min).min(r_max);
+    (r_min, r_max)
+}
+
+#[inline]
+fn radius_for_coverage(coverage: f32, r_min: f32, r_max: f32) -> f32 {
+    r_min + (r_max - r_min) * coverage.clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
 fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<Dot> {
+    screen_am_dimensions_impl(w, h, channel, cfg, None)
+        .expect("AM screening without a cancellation token cannot fail")
+}
+
+#[allow(clippy::too_many_lines)]
+fn screen_am_dimensions_with_cancel(
+    w: u32,
+    h: u32,
+    channel: InkChannel,
+    cfg: &HalftoneConfig,
+    cancel: &AtomicBool,
+) -> Result<Vec<Dot>> {
+    screen_am_dimensions_impl(w, h, channel, cfg, Some(cancel))
+}
+
+fn screen_am_dimensions_impl(
+    w: u32,
+    h: u32,
+    channel: InkChannel,
+    cfg: &HalftoneConfig,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Dot>> {
     let img_min = w.min(h) as f32;
     // Screen step in pixels: the higher the frequency → the smaller the cell.
     let step = screen_step(img_min, cfg.screen_frequency);
@@ -464,9 +570,8 @@ fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
     let (ux, uy) = (ang.cos(), ang.sin());
     let (vx, vy) = (-uy, ux);
 
-    // Min/max radius in pixels.
-    let r_min = cfg.min_radius_ratio * img_min;
-    let r_max = cfg.max_dot_ratio * step; // ≤ step → the dots touch
+    // Min/max radius in pixels, after converting the ratios' different units.
+    let (r_min, r_max) = screen_radius_bounds(img_min, step, cfg, 1.0);
 
     // Sampling cell = 1×1 pixel in image space (not step×step), because the
     // coverage map indexed by (x_pix, y_pix) is read directly. In practice the
@@ -474,6 +579,9 @@ fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
 
     let mut dots = Vec::new();
     for j in -extent..=extent {
+        if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
+            return Err(cancelled());
+        }
         for i in -extent..=extent {
             // Coordinates in the rotated frame (centered on the image).
             let sx = i as f32 * step;
@@ -489,7 +597,7 @@ fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
             if cov <= 0.005 {
                 continue;
             }
-            let radius = r_min + (r_max - r_min) * cov;
+            let radius = radius_for_coverage(cov, r_min, r_max);
             // Anti-suppression of the too small ones.
             if radius < 0.5 {
                 continue;
@@ -502,7 +610,7 @@ fn screen_am_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
             });
         }
     }
-    dots
+    Ok(dots)
 }
 
 /// Mean of `coverage` (quantized to u8) inside a disk centered on `(px, py)`
@@ -567,12 +675,23 @@ fn sample_coverage_disk(coverage: &[u8], w: u32, h: u32, px: f32, py: f32, r: f3
 // where it is the **size** that encodes). The sub-pixel jitter breaks the
 // regular look of the grid → direct effect → a more organic, less moiréd render.
 
-fn screen_fm(src: &RgbImage, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<Dot> {
-    let (w, h) = src.dimensions();
-    screen_fm_dimensions(w, h, channel, cfg)
+fn screen_fm_dimensions_with_cancel(
+    w: u32,
+    h: u32,
+    channel: InkChannel,
+    cfg: &HalftoneConfig,
+    cancel: &AtomicBool,
+) -> Result<Vec<Dot>> {
+    screen_fm_dimensions_impl(w, h, channel, cfg, Some(cancel))
 }
 
-fn screen_fm_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfig) -> Vec<Dot> {
+fn screen_fm_dimensions_impl(
+    w: u32,
+    h: u32,
+    channel: InkChannel,
+    cfg: &HalftoneConfig,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<Dot>> {
     let img_min = w.min(h) as f32;
     let step = screen_step(img_min, cfg.screen_frequency);
     let half_diag = ((w as f32).hypot(h as f32)) / 2.0 + step;
@@ -584,8 +703,7 @@ fn screen_fm_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
     let (ux, uy) = (ang.cos(), ang.sin());
     let (vx, vy) = (-uy, ux);
 
-    let r_max = cfg.max_dot_ratio * step * 0.5;
-    let r_min = cfg.min_radius_ratio * img_min;
+    let (r_min, r_max) = screen_radius_bounds(img_min, step, cfg, 0.5);
 
     // Deterministic RNG per (channel, seed). A simple derivation from the seed
     // and from the channel color to get independent placements.
@@ -607,6 +725,9 @@ fn screen_fm_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
 
     let mut dots = Vec::new();
     for j in -extent..=extent {
+        if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
+            return Err(cancelled());
+        }
         for i in -extent..=extent {
             // Coordinates in the rotated frame (centered on the image).
             let sx = i as f32 * step;
@@ -630,7 +751,7 @@ fn screen_fm_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
             let jx = (lcg_next(&mut rng) - 0.5) * step * 0.4;
             let jy = (lcg_next(&mut rng) - 0.5) * step * 0.4;
             // Radius nearly constant (slight variation for naturalness).
-            let r = r_min + (r_max - r_min) * (0.7 + 0.3 * lcg_next(&mut rng));
+            let r = radius_for_coverage(0.7 + 0.3 * lcg_next(&mut rng), r_min, r_max);
             if r < 0.5 {
                 continue;
             }
@@ -642,7 +763,7 @@ fn screen_fm_dimensions(w: u32, h: u32, channel: InkChannel, cfg: &HalftoneConfi
             });
         }
     }
-    dots
+    Ok(dots)
 }
 
 /// LCG dedicated to FM screening (independent of the crate's
@@ -722,6 +843,73 @@ mod tests {
         assert_eq!(screen_step(64.0, 60.0), 2.0);
         assert_eq!(screen_step(1.0, 60.0), 2.0);
         assert_eq!(screen_step(32.0, 0.0001), 32.0);
+    }
+
+    #[test]
+    fn high_frequency_extreme_minimum_radius_stays_within_the_screen_step() {
+        let mode = HalftoneMode::Cmyk { angles: [0.0; 4] };
+        let cfg = HalftoneConfig {
+            mode: &mode,
+            screening: Screening::Am,
+            screen_frequency: 60.0,
+            dot_shape: crate::filter::params::DotShape::Circle,
+            min_radius_ratio: 1.0,
+            max_dot_ratio: 1.0,
+            rng_seed: Some(1),
+        };
+        let step = screen_step(1000.0, cfg.screen_frequency);
+        let channel = InkChannel {
+            color: [0, 0, 0],
+            angle_deg: 0.0,
+            coverage: vec![255; 1000 * 1000],
+        };
+        let dots = screen_am_dimensions(1000, 1000, channel, &cfg);
+
+        assert!(!dots.is_empty());
+        assert!(dots.iter().all(|dot| dot.radius <= step + 1e-4));
+        assert!(dots.iter().all(|dot| dot.radius >= step - 1e-4));
+        // The pathological minimum used to reverse the interpolation. It now
+        // collapses to the maximum, so coverage can only be non-decreasing.
+        let radii = [0.0, 0.25, 0.5, 1.0].map(|cov| radius_for_coverage(cov, step, step));
+        assert!(radii.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn halftone_radius_and_rendered_coverage_increase_with_ink_coverage() {
+        let mode = HalftoneMode::Cmyk { angles: [0.0; 4] };
+        let cfg = HalftoneConfig {
+            mode: &mode,
+            screening: Screening::Am,
+            screen_frequency: 10.0,
+            dot_shape: crate::filter::params::DotShape::Circle,
+            min_radius_ratio: 0.0,
+            max_dot_ratio: 1.0,
+            rng_seed: Some(1),
+        };
+        let step = screen_step(100.0, cfg.screen_frequency);
+        let (r_min, r_max) = screen_radius_bounds(100.0, step, &cfg, 1.0);
+        let radii = [0.0, 0.25, 0.5, 1.0].map(|cov| radius_for_coverage(cov, r_min, r_max));
+        assert!(radii.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let src = RgbImage::from_pixel(100, 100, Rgb([255, 255, 255]));
+        let params = FilterParams {
+            transparent: true,
+            ..FilterParams::default()
+        };
+        let covered = [32u8, 128, 255].map(|coverage| {
+            let channel = InkChannel {
+                color: [0, 0, 0],
+                angle_deg: 0.0,
+                coverage: vec![coverage; 100 * 100],
+            };
+            let dots = screen_am_dimensions(100, 100, channel, &cfg);
+            let out = crate::filter::render::render_halftone(&src, &dots, &params);
+            out.pixels().filter(|pixel| pixel[3] > 0).count()
+        });
+        assert!(
+            covered.windows(2).all(|pair| pair[0] < pair[1]),
+            "couverture rendue non croissante : {covered:?}"
+        );
     }
 
     #[test]

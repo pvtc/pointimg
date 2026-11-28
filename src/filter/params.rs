@@ -175,9 +175,11 @@ pub struct FilterParams {
     /// AM screen frequency in "cells per min(W,H)". 60 → 60 dots along the
     /// smallest dimension (~60 lpp screen at 1 dpi).
     pub halftone_frequency: f32,
-    /// Minimum halftone dot radius (fraction of `min(W,H)`).
+    /// Minimum halftone dot radius (fraction of `min(W,H)`). At rendering time
+    /// this is capped at the effective maximum for the current screen step.
     pub halftone_min_radius_ratio: f32,
-    /// Maximum halftone dot radius (fraction of the screen step).
+    /// Maximum halftone dot radius (fraction of the screen step). The effective
+    /// maximum is capped at one step in AM mode and half a step in FM mode.
     pub halftone_max_dot_ratio: f32,
 }
 
@@ -454,7 +456,9 @@ fn validate_halftone(p: &FilterParams) -> Result<()> {
     // Upper bounds: a halftone radius is not capped by the nearest-neighbor,
     // unlike the pointillist algorithms. Arbitrarily large values (e.g.
     // `--halftone-max-dot 1e9`) would produce dots covering the whole image →
-    // a pathologically slow render.
+    // a pathologically slow render. The minimum/maximum ratios themselves use
+    // different units, so their ordering is safely resolved in pixel space by
+    // the halftone engine rather than rejected here.
     if p.halftone_min_radius_ratio > 1.0 {
         return Err(anyhow!(
             crate::frontend::gettext("halftone_min_radius_ratio doit etre <= 1.0, got {}")

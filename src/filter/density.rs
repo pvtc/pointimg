@@ -1,5 +1,8 @@
+use crate::filter::cancelled;
+use anyhow::Result;
 use image::{GrayImage, Luma, RgbImage};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Average density of a rectangular zone of the density map.
 pub(crate) fn zone_density(
@@ -37,11 +40,28 @@ pub(crate) fn zone_density(
 /// Employs the WGSL shader when the `gpu` feature is enabled, `POINTIMG_GPU=1`
 /// is set and a usable adapter exists; otherwise the CPU/SAT path.
 pub fn compute_density_map(src: &RgbImage, sensitivity: f32) -> Vec<f32> {
+    let never_cancel = AtomicBool::new(false);
+    compute_density_map_with_cancel(src, sensitivity, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt density computation")
+}
+
+/// Cooperative cancellation-aware density computation for interactive workers.
+pub fn compute_density_map_with_cancel(
+    src: &RgbImage,
+    sensitivity: f32,
+    cancel: &AtomicBool,
+) -> Result<Vec<f32>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
     #[cfg(feature = "gpu")]
     if let Some(density) = crate::filter::gpu::compute_density_map(src, sensitivity) {
-        return density;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        return Ok(density);
     }
-    compute_density_map_cpu(src, sensitivity)
+    compute_density_map_cpu_with_cancel(src, sensitivity, cancel)
 }
 
 /// Normalizes a raw local variance into a density map (curve shared between
@@ -63,6 +83,16 @@ pub(crate) fn normalize_variance(mut raw: Vec<f32>, sensitivity: f32) -> Vec<f32
 
 /// Historical CPU path (Summed-Area Tables), always available.
 pub fn compute_density_map_cpu(src: &RgbImage, sensitivity: f32) -> Vec<f32> {
+    let never_cancel = AtomicBool::new(false);
+    compute_density_map_cpu_with_cancel(src, sensitivity, &never_cancel)
+        .expect("a disabled cancellation token cannot interrupt CPU density computation")
+}
+
+fn compute_density_map_cpu_with_cancel(
+    src: &RgbImage,
+    sensitivity: f32,
+    cancel: &AtomicBool,
+) -> Result<Vec<f32>> {
     let (width, height) = src.dimensions();
     let radius: usize = 4;
     let w = width as usize;
@@ -79,6 +109,9 @@ pub fn compute_density_map_cpu(src: &RgbImage, sensitivity: f32) -> Vec<f32> {
 
     let stride = w + 1;
     for y in 0..h {
+        if y.is_multiple_of(64) && cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
         for x in 0..w {
             let p = src.get_pixel(x as u32, y as u32);
             let luminance = 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
@@ -100,9 +133,16 @@ pub fn compute_density_map_cpu(src: &RgbImage, sensitivity: f32) -> Vec<f32> {
     };
 
     // ── Compute variance per pixel using SAT (O(1) per pixel) ───────────
+    let interrupted = AtomicBool::new(false);
     let raw: Vec<f32> = (0..n_pixels)
         .into_par_iter()
         .map(|idx| {
+            if idx.is_multiple_of(4096)
+                && (cancel.load(Ordering::Relaxed) || interrupted.load(Ordering::Relaxed))
+            {
+                interrupted.store(true, Ordering::Relaxed);
+                return 0.0;
+            }
             let px = idx % w;
             let py = idx / w;
             let x0 = px.saturating_sub(radius);
@@ -119,7 +159,10 @@ pub fn compute_density_map_cpu(src: &RgbImage, sensitivity: f32) -> Vec<f32> {
         })
         .collect();
 
-    normalize_variance(raw, sensitivity)
+    if interrupted.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
+    Ok(normalize_variance(raw, sensitivity))
 }
 
 /// Returns the normalized density map as a grayscale image.
@@ -137,4 +180,20 @@ pub fn density_to_image(density: &[f32], w: u32, h: u32) -> GrayImage {
         // Rounding consistent with the other u8 conversions of the project.
         Luma([(v.clamp(0.0, 1.0) * 255.0).round() as u8])
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgb;
+
+    #[test]
+    fn density_computation_honors_a_cancellation_token() {
+        let src = RgbImage::from_fn(128, 128, |x, y| {
+            Rgb([(x * 7) as u8, (y * 11) as u8, ((x + y) * 3) as u8])
+        });
+        let cancel = AtomicBool::new(true);
+        let error = compute_density_map_with_cancel(&src, 0.7, &cancel).unwrap_err();
+        assert!(crate::filter::is_cancelled(&error));
+    }
 }

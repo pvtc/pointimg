@@ -177,16 +177,14 @@ impl App {
     // ─── Lifecycle ───────────────────────────────────────────────────────────
 
     fn poll_worker_results(&mut self) {
-        if let Some((density, scale)) = self
-            .density_result
+        let generation = self.density_generation.load(Ordering::Acquire);
+        if let Some(density) = self
+            .density_slot
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .take()
+            .take_result(generation)
         {
             self.density_image = Some(density);
-            // The worker knows which source resolution it used: record it so
-            // that `start_compute` can reuse the map only at that scale.
-            self.density_scale = scale;
             self.density_texture = None;
         }
         // Poll before `refresh_export_sizes`: a measurement published for the

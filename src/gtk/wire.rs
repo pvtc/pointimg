@@ -1129,7 +1129,7 @@ fn wire_display(state: &St, widgets: &Wi) {
 /// The density map depends on the variance sensitivity: it is recomputed
 /// separately, without rerunning the filter.
 fn after_variance(state: &St, widgets: &Wi) {
-    actions::start_density(state);
+    actions::queue_density(state);
     let _ = widgets;
 }
 

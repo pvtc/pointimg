@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use image::RgbImage;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -48,11 +48,7 @@ impl App {
         // The density map is only reusable by a compute of the same resolution.
         // Like GTK, the final pass uses the full-resolution scale (1.0).
         let scale = frontend::compute_scale(self.final_pass, self.quality);
-        let density_data = if (self.density_scale - scale).abs() < f32::EPSILON {
-            Arc::clone(&self.density_data)
-        } else {
-            Arc::new(Mutex::new(None))
-        };
+        let density_data = self.density_data_for_scale(scale);
         let compute_generation = Arc::clone(&self.compute_generation);
         let ctx = ctx.clone();
         let generation = compute_generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -104,27 +100,52 @@ impl App {
         // later be reused only by computes of the same resolution.
         let scale = frontend::compute_scale(self.final_pass, self.quality);
         let sensitivity = self.params.variance_sensitivity;
-        let result = Arc::clone(&self.density_result);
-        let data = Arc::clone(&self.density_data);
+        let slot = Arc::clone(&self.density_slot);
         let density_generation = Arc::clone(&self.density_generation);
+        self.density_cancel.store(true, Ordering::Release);
+        let density_cancel = Arc::new(AtomicBool::new(false));
+        self.density_cancel = Arc::clone(&density_cancel);
         let ctx = ctx.clone();
         let generation = density_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        *result.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *data.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        self.density_scale = 0.0;
+        slot.lock().unwrap_or_else(|e| e.into_inner()).clear();
         std::thread::spawn(move || {
             let (w, h) = src.dimensions();
-            let density = filter::compute_density_map(&src, sensitivity);
-            if density_generation.load(Ordering::Acquire) == generation {
-                // Build the image before moving `density` into the `Arc`: avoids
-                // a full clone of the density map (up to ~33 MB).
-                let image = filter::density_to_image(&density, w, h);
-                *data.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(density));
-                *result.lock().unwrap_or_else(|e| e.into_inner()) = Some((image, scale));
+            let density =
+                match filter::compute_density_map_with_cancel(&src, sensitivity, &density_cancel) {
+                    Ok(density) => density,
+                    Err(_) => return,
+                };
+            // Avoid building an obsolete display image when a newer request
+            // was started while the numeric map was being computed.
+            if density_generation.load(Ordering::Acquire) != generation {
+                return;
+            }
+            let image = filter::density_to_image(&density, w, h);
+            let published = slot.lock().unwrap_or_else(|e| e.into_inner()).publish(
+                generation,
+                density_generation.load(Ordering::Acquire),
+                image,
+                Arc::new(density),
+                scale,
+            );
+            if published {
                 ctx.request_repaint();
             }
         });
     }
+}
+
+/// Guards every final or intermediate publication from one compute.
+fn can_publish_compute_result(
+    compute_generation: &AtomicU64,
+    generation: u64,
+    cancel: &AtomicBool,
+    params_revision: &AtomicU64,
+    expected_params_revision: u64,
+) -> bool {
+    generation_is_current(compute_generation, generation)
+        && !cancel.load(Ordering::Acquire)
+        && params_revision.load(Ordering::Acquire) == expected_params_revision
 }
 
 /// Body of the compute worker (executed outside the GUI thread).
@@ -133,7 +154,7 @@ fn run_compute_worker(
     src: RgbImage,
     params: FilterParams,
     channels: ComputeChannels,
-    density_data: Arc<Mutex<Option<Arc<Vec<f32>>>>>,
+    density_data: Option<Arc<Vec<f32>>>,
     compute_generation: Arc<std::sync::atomic::AtomicU64>,
     generation: u64,
     params_revision: Arc<AtomicU64>,
@@ -170,29 +191,35 @@ fn run_compute_worker(
         }
     };
 
-    // Halftone + transparent: no progressive preview, we call apply_rgba once
-    // and convert to RGBA for storage.
-    if params.transparent || params.algorithm == Algorithm::Halftone {
-        let res = filter::apply_rgba(&src, &params);
-        match res {
-            Ok((dst_rgba, dots)) => {
-                // `apply_rgba` has no cancel token: without this check the
-                // result of a cancelled compute would still be published (as
-                // in the GTK worker). A generation change alone is not enough
-                // when the user just pressed Stop.
-                if generation_is_current(&compute_generation, generation)
-                    && !cancel.load(Ordering::Relaxed)
-                    && params_revision.load(Ordering::Acquire) == expected_params_revision
-                {
-                    // Publish at least once so that the GUI sees a preview.
-                    *progress.lock().unwrap_or_else(|e| e.into_inner()) = (1, 1);
-                    *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(dst_rgba));
-                    result_revision.fetch_add(1, Ordering::Release);
-                    result_params_revision.store(expected_params_revision, Ordering::Release);
-                    *last_dots.lock().unwrap_or_else(|e| e.into_inner()) = Some(dots);
-                    result_is_final.store(full_resolution, Ordering::Release);
-                }
+    // Final publication and Stop share the result lock. If Stop gets the lock
+    // first, the cancellation token is visible to this check; if the worker
+    // gets it first, the result was complete before Stop was requested.
+    let publish_final =
+        |dst_rgba: image::RgbaImage, dots: Vec<filter::Dot>, progress_value: (usize, usize)| {
+            let mut slot = result.lock().unwrap_or_else(|e| e.into_inner());
+            if !can_publish_compute_result(
+                &compute_generation,
+                generation,
+                &cancel,
+                &params_revision,
+                expected_params_revision,
+            ) {
+                return;
             }
+            *slot = Some(Arc::new(dst_rgba));
+            result_revision.fetch_add(1, Ordering::Release);
+            result_params_revision.store(expected_params_revision, Ordering::Release);
+            *progress.lock().unwrap_or_else(|e| e.into_inner()) = progress_value;
+            *last_dots.lock().unwrap_or_else(|e| e.into_inner()) = Some(dots);
+            result_is_final.store(full_resolution, Ordering::Release);
+        };
+
+    // Halftone + transparent: no progressive preview, we call the cancellable
+    // RGBA path once and store its result only if the request is still valid.
+    if params.transparent || params.algorithm == Algorithm::Halftone {
+        let res = filter::apply_rgba_with_cancel(&src, &params, &cancel);
+        match res {
+            Ok((dst_rgba, dots)) => publish_final(dst_rgba, dots, (1, 1)),
             Err(e) => report_failure(&e),
         }
         computing.store(false, Ordering::Release);
@@ -207,25 +234,40 @@ fn run_compute_worker(
                            result_revision: &Arc<std::sync::atomic::AtomicU64>,
                            last_preview: &mut Instant,
                            ctx: &egui::Context| {
-        if !generation_is_current(&compute_generation, generation) {
+        if !can_publish_compute_result(
+            &compute_generation,
+            generation,
+            &cancel,
+            &params_revision,
+            expected_params_revision,
+        ) {
             return;
         }
         *progress.lock().unwrap_or_else(|e| e.into_inner()) = (iter, total);
         let now = Instant::now();
         // Always clone on last iteration, throttle intermediate previews
         if iter == total || now.duration_since(*last_preview) >= preview_interval {
-            *result.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(Arc::new(rgb_to_rgba_opaque(preview)));
+            let image = Arc::new(rgb_to_rgba_opaque(preview));
+            let mut slot = result.lock().unwrap_or_else(|e| e.into_inner());
+            // Recheck under the publication lock: Stop uses the same lock when
+            // raising the token, so no preview can cross that boundary.
+            if !can_publish_compute_result(
+                &compute_generation,
+                generation,
+                &cancel,
+                &params_revision,
+                expected_params_revision,
+            ) {
+                return;
+            }
+            *slot = Some(image);
             result_revision.fetch_add(1, Ordering::Release);
             *last_preview = now;
             ctx.request_repaint();
         }
     };
 
-    let cached_density = density_data
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let cached_density = density_data;
     // A cached map is only usable at the exact resolution of this compute.
     // Even with the shared scale bookkeeping, a stale worker may publish a
     // map computed for another image/quality; ignoring it is cheaper and
@@ -266,21 +308,96 @@ fn run_compute_worker(
         })
     };
     match res {
-        Ok((dst, dots)) => {
-            if generation_is_current(&compute_generation, generation)
-                && params_revision.load(Ordering::Acquire) == expected_params_revision
-            {
-                *result.lock().unwrap_or_else(|e| e.into_inner()) =
-                    Some(Arc::new(rgb_to_rgba_opaque(&dst)));
-                result_revision.fetch_add(1, Ordering::Release);
-                result_params_revision.store(expected_params_revision, Ordering::Release);
-                *progress.lock().unwrap_or_else(|e| e.into_inner()) = (iters, iters);
-                *last_dots.lock().unwrap_or_else(|e| e.into_inner()) = Some(dots);
-                result_is_final.store(full_resolution, Ordering::Release);
-            }
-        }
+        Ok((dst, dots)) => publish_final(rgb_to_rgba_opaque(&dst), dots, (iters, iters)),
         Err(e) => report_failure(&e),
     }
     computing.store(false, Ordering::Release);
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DensitySlot;
+
+    #[test]
+    fn result_publication_requires_a_current_uncancelled_request() {
+        let generation = AtomicU64::new(4);
+        let cancel = AtomicBool::new(false);
+        let params_revision = AtomicU64::new(7);
+
+        assert!(can_publish_compute_result(
+            &generation,
+            4,
+            &cancel,
+            &params_revision,
+            7,
+        ));
+        assert!(!can_publish_compute_result(
+            &generation,
+            3,
+            &cancel,
+            &params_revision,
+            7,
+        ));
+
+        cancel.store(true, Ordering::Release);
+        assert!(!can_publish_compute_result(
+            &generation,
+            4,
+            &cancel,
+            &params_revision,
+            7,
+        ));
+
+        cancel.store(false, Ordering::Release);
+        assert!(!can_publish_compute_result(
+            &generation,
+            4,
+            &cancel,
+            &params_revision,
+            6,
+        ));
+    }
+
+    #[test]
+    fn density_publication_is_atomic_and_generation_guarded() {
+        let current = AtomicU64::new(1);
+        let mut slot = DensitySlot::default();
+        let first = Arc::new(vec![0.25, 0.75]);
+
+        assert!(slot.publish(
+            1,
+            current.load(Ordering::Acquire),
+            image::GrayImage::new(1, 2),
+            Arc::clone(&first),
+            0.5,
+        ));
+        // Consuming the display image must not consume the numeric cache.
+        assert!(slot.take_result(1).is_some());
+        assert!(Arc::ptr_eq(&slot.data_for(1, 0.5).unwrap(), &first));
+        assert!(slot.data_for(1, 1.0).is_none());
+
+        current.store(2, Ordering::Release);
+        assert!(!slot.publish(
+            1,
+            current.load(Ordering::Acquire),
+            image::GrayImage::new(1, 2),
+            first,
+            0.5,
+        ));
+        assert!(slot.take_result(2).is_none());
+        assert!(slot.data_for(2, 0.5).is_none());
+
+        let second = Arc::new(vec![0.5]);
+        assert!(slot.publish(
+            2,
+            current.load(Ordering::Acquire),
+            image::GrayImage::new(1, 1),
+            Arc::clone(&second),
+            1.0,
+        ));
+        assert!(slot.take_result(2).is_some());
+        assert!(Arc::ptr_eq(&slot.data_for(2, 1.0).unwrap(), &second));
+    }
 }

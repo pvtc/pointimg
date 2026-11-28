@@ -167,6 +167,8 @@ pub(crate) struct State {
     /// (undo, preset loading).
     pub updating: bool,
     pub debounce: Option<glib::SourceId>,
+    /// A variance change waiting for the shared filter debounce.
+    pub density_pending: bool,
 
     pub computing: bool,
     pub user_cancelled: bool,
@@ -186,6 +188,8 @@ pub(crate) struct State {
     pub cancel: Arc<AtomicBool>,
     pub generation: Arc<AtomicU64>,
     pub density_generation: Arc<AtomicU64>,
+    /// Cancels the previous density worker when a newer map is requested.
+    pub density_cancel: Arc<AtomicBool>,
     /// Identifies the last requested image load; an obsolete loader's result is
     /// discarded.
     pub load_generation: u64,
@@ -237,6 +241,7 @@ impl State {
             pending_commit: false,
             updating: false,
             debounce: None,
+            density_pending: false,
             computing: false,
             user_cancelled: false,
             restart_pending: false,
@@ -247,6 +252,7 @@ impl State {
             cancel: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             density_generation: Arc::new(AtomicU64::new(0)),
+            density_cancel: Arc::new(AtomicBool::new(false)),
             load_generation: 0,
             tx,
             src_texture: None,
@@ -315,6 +321,11 @@ impl State {
         elapsed_ms: u64,
         full_resolution: bool,
     ) -> bool {
+        // Stop may race with a worker's final send. Never turn that result
+        // into the displayed/exportable image once cancellation is visible.
+        if self.cancel.load(Ordering::SeqCst) {
+            return false;
+        }
         self.result = Some(Arc::new(image));
         self.last_dots = Some(dots);
         self.result_params_revision = params_revision;
@@ -351,19 +362,12 @@ impl State {
         self.quality.is_full() || self.final_pass
     }
 
-    /// Image used for the computes, downsampled if the preview is in fast
-    /// mode. Only the downsampled copy is new: the full source stays shared.
+    /// Full source shared with the compute workers.
+    ///
+    /// Downsampling is deliberately performed inside the worker: resizing a
+    /// large image on the GTK thread freezes the controls during slider drags.
     pub fn compute_source(&self) -> Option<Arc<RgbImage>> {
-        let src = Arc::clone(self.src_rgb.as_ref()?);
-        if self.final_pass {
-            return Some(src);
-        }
-        // Same downsampling as egui: comparing two previews would make no
-        // sense if they did not show the same pixels.
-        Some(Arc::new(pointimg::frontend::downsample(
-            src.as_ref(),
-            self.quality.scale(),
-        )))
+        self.src_rgb.as_ref().map(Arc::clone)
     }
 
     /// Index of the current image in the folder navigation.
@@ -586,5 +590,40 @@ mod tests {
         // Even an obsolete worker reporting full resolution cannot reopen it.
         state.result_is_final = true;
         assert!(!state.can_export_result());
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_publish_a_final_result() {
+        let mut state = test_state();
+        state.computing = true;
+        state.cancel.store(true, Ordering::SeqCst);
+
+        assert!(!state.accept_result(
+            RgbaImage::new(2, 2),
+            Vec::new(),
+            state.params_revision,
+            10,
+            true,
+        ));
+        assert!(state.result.is_none());
+        assert!(state.last_dots.is_none());
+        assert!(
+            state.computing,
+            "the cancellation handler closes the worker"
+        );
+        assert!(!state.can_export_result());
+    }
+
+    #[test]
+    fn compute_source_shares_the_full_image_without_ui_downsampling() {
+        let mut state = test_state();
+        let source = Arc::new(RgbImage::new(8, 6));
+        state.src_rgb = Some(Arc::clone(&source));
+        state.quality = Quality::Half;
+        state.final_pass = false;
+
+        let shared = state.compute_source().expect("source chargée");
+        assert!(Arc::ptr_eq(&shared, &source));
+        assert_eq!(shared.dimensions(), (8, 6));
     }
 }

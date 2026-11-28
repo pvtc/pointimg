@@ -43,7 +43,12 @@ pub(crate) fn on_params_changed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets
     if state.borrow().src_rgb.is_none() {
         return;
     }
+    // A real parameter change is new intent and supersedes an earlier Stop.
+    state.borrow_mut().user_cancelled = false;
     if let Some(id) = state.borrow_mut().debounce.take() {
+        id.remove();
+    }
+    if let Some(id) = state.borrow_mut().finalize_pending.take() {
         id.remove();
     }
     state.borrow_mut().pending_commit = true;
@@ -54,6 +59,14 @@ pub(crate) fn on_params_changed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets
     let timer_widgets = Rc::clone(widgets);
     let id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
         timer_state.borrow_mut().debounce = None;
+        if timer_state.borrow().user_cancelled {
+            return;
+        }
+        // Density and filter share one debounce: a spin/slider drag launches
+        // neither worker until the value has stayed still for a moment.
+        if timer_state.borrow().density_pending {
+            start_density(&timer_state);
+        }
         request_compute(&timer_state, &timer_widgets);
     });
     state.borrow_mut().debounce = Some(id);
@@ -62,7 +75,12 @@ pub(crate) fn on_params_changed(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets
 /// Requests a compute: cancels the one in progress and restarts it, or starts.
 pub(crate) fn request_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     if state.borrow().computing {
-        state.borrow_mut().restart_pending = true;
+        let mut st = state.borrow_mut();
+        // An explicit recompute (including a new parameter value) supersedes
+        // Stop; otherwise the cancellation guard would swallow this restart.
+        st.user_cancelled = false;
+        st.restart_pending = true;
+        drop(st);
         state.borrow().cancel.store(true, Ordering::SeqCst);
         return;
     }
@@ -86,19 +104,42 @@ pub(crate) fn request_full_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widg
 
 /// Cancellation requested by the user.
 pub(crate) fn cancel_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    if !state.borrow().computing {
+    let pending = {
+        let st = state.borrow();
+        st.computing
+            || st.restart_pending
+            || st.debounce.is_some()
+            || st.finalize_pending.is_some()
+            || st.density_pending
+    };
+    if !pending {
         return;
     }
-    let mut st = state.borrow_mut();
-    st.user_cancelled = true;
-    st.status = frontend::gettext("Annulation…").to_string();
-    drop(st);
+    {
+        let mut st = state.borrow_mut();
+        st.user_cancelled = true;
+        st.restart_pending = false;
+        st.density_pending = false;
+        st.density_cancel.store(true, Ordering::SeqCst);
+        if let Some(id) = st.debounce.take() {
+            id.remove();
+        }
+        if let Some(id) = st.finalize_pending.take() {
+            id.remove();
+        }
+        st.status = if st.computing {
+            frontend::gettext("Annulation…").to_string()
+        } else {
+            frontend::gettext("Calcul annulé.").to_string()
+        };
+    }
     state.borrow().cancel.store(true, Ordering::SeqCst);
+    preview::refresh_actions(state, widgets);
     preview::update_status_labels(state, widgets);
 }
 
 pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    let (src, params, params_revision, density, cancel, generation, tx, full) = {
+    let (src, params, params_revision, density, cancel, generation, tx, full, scale) = {
         let mut st = state.borrow_mut();
         st.invalidate_result();
         let full = st.computes_full_resolution();
@@ -134,6 +175,7 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
             generation,
             st.tx.clone(),
             full,
+            scale,
         )
     };
     cancel.store(false, Ordering::SeqCst);
@@ -148,6 +190,7 @@ pub(crate) fn start_compute(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
             generation,
             tx,
             full,
+            scale,
         )
     });
 
@@ -162,7 +205,10 @@ fn schedule_finalize(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     // A full pass explicitly requested (or already armed through
     // `restart_pending`) replaces the automatic finalization: don't queue a
     // second one that would recompute the same image twice.
-    if state.borrow().computes_full_resolution() {
+    if state.borrow().computes_full_resolution()
+        || state.borrow().computing
+        || state.borrow().user_cancelled
+    {
         return;
     }
     if let Some(id) = state.borrow_mut().finalize_pending.take() {
@@ -172,9 +218,28 @@ fn schedule_finalize(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
     let timer_widgets = Rc::clone(widgets);
     let id = glib::timeout_add_local_once(FINALIZE_DELAY, move || {
         timer_state.borrow_mut().finalize_pending = None;
+        if timer_state.borrow().user_cancelled {
+            return;
+        }
         request_full_compute(&timer_state, &timer_widgets);
     });
     state.borrow_mut().finalize_pending = Some(id);
+}
+
+/// Marks the density map dirty; the shared filter debounce starts it later.
+pub(crate) fn queue_density(state: &Rc<RefCell<State>>) {
+    if state.borrow().src_rgb.is_some() {
+        state.borrow_mut().density_pending = true;
+    }
+}
+
+/// Prepares the worker input without blocking the GTK thread on a resize.
+fn worker_source(src: Arc<RgbImage>, scale: f32) -> Arc<RgbImage> {
+    if scale >= 1.0 {
+        src
+    } else {
+        Arc::new(frontend::downsample(src.as_ref(), scale))
+    }
 }
 
 /// Recomputes the density map in a separate thread.
@@ -183,9 +248,13 @@ pub(crate) fn start_density(state: &Rc<RefCell<State>>) {
         return;
     };
     let sensitivity = state.borrow().params.variance_sensitivity;
-    let (generation, tx, scale) = {
+    let (generation, tx, scale, density_generation, density_cancel) = {
         let mut st = state.borrow_mut();
         let generation = st.density_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        st.density_cancel.store(true, Ordering::SeqCst);
+        let density_cancel = Arc::new(AtomicBool::new(false));
+        st.density_cancel = Arc::clone(&density_cancel);
+        st.density_pending = false;
         st.density_image = None;
         st.density_data = None;
         st.density_scale = 0.0;
@@ -194,11 +263,28 @@ pub(crate) fn start_density(state: &Rc<RefCell<State>>) {
             generation,
             st.tx.clone(),
             frontend::compute_scale(st.final_pass, st.quality),
+            Arc::clone(&st.density_generation),
+            density_cancel,
         )
     };
     std::thread::spawn(move || {
+        // A queued request can be superseded before this thread gets CPU.
+        if density_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
+        let src = worker_source(src, scale);
         let (w, h) = src.dimensions();
-        let data = filter::compute_density_map(src.as_ref(), sensitivity);
+        let data = match filter::compute_density_map_with_cancel(
+            src.as_ref(),
+            sensitivity,
+            &density_cancel,
+        ) {
+            Ok(data) => data,
+            Err(_) => return,
+        };
+        if density_generation.load(Ordering::Acquire) != generation {
+            return;
+        }
         let image = filter::density_to_image(&data, w, h);
         let _ = tx.send_blocking(Msg::Density {
             generation,
@@ -692,7 +778,7 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
             }
         }
         Msg::Preview { generation, image } => {
-            if !is_current(state, generation) {
+            if !can_publish_result(state, generation) {
                 return;
             }
             state.borrow_mut().result = Some(Arc::new(image));
@@ -709,7 +795,11 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
             elapsed_ms,
             full_resolution,
         } => {
-            if !is_current(state, generation) {
+            if !can_publish_result(state, generation) {
+                // Cancellation can race with the worker's final send. Close
+                // the worker through the same path as `Cancelled`, rather than
+                // leaving `computing` true or publishing the late image.
+                handle_compute_failure(generation, String::new(), true, state, widgets);
                 return;
             }
             {
@@ -738,35 +828,7 @@ pub(crate) fn handle_message(msg: Msg, state: &Rc<RefCell<State>>, widgets: &Rc<
             generation,
             message,
             cancelled,
-        } => {
-            if !is_current(state, generation) {
-                return;
-            }
-            let mut error = None;
-            {
-                let mut st = state.borrow_mut();
-                st.computing = false;
-                st.compute_start = None;
-                // A cancelled preview must not disarm a full pass requested
-                // in the meantime; `maybe_restart` needs that flag.
-                if !st.restart_pending {
-                    st.final_pass = false;
-                }
-                if cancelled && st.user_cancelled {
-                    st.status = frontend::gettext("Calcul annulé.").to_string();
-                } else if !cancelled {
-                    st.status = message.clone();
-                    error = Some(message);
-                }
-                st.user_cancelled = false;
-            }
-            preview::refresh_actions(state, widgets);
-            preview::update_status_labels(state, widgets);
-            if let Some(error) = error {
-                preview::notify_error(state, widgets, &error);
-            }
-            maybe_restart(state, widgets);
-        }
+        } => handle_compute_failure(generation, message, cancelled, state, widgets),
         Msg::Density {
             generation,
             image,
@@ -832,16 +894,59 @@ fn is_current(state: &Rc<RefCell<State>>, generation: u64) -> bool {
     state.borrow().generation.load(Ordering::Acquire) == generation
 }
 
-fn maybe_restart(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
-    let restart = {
+fn can_publish_result(state: &Rc<RefCell<State>>, generation: u64) -> bool {
+    let st = state.borrow();
+    st.generation.load(Ordering::Acquire) == generation && !st.cancel.load(Ordering::SeqCst)
+}
+
+fn handle_compute_failure(
+    generation: u64,
+    message: String,
+    cancelled: bool,
+    state: &Rc<RefCell<State>>,
+    widgets: &Rc<Widgets>,
+) {
+    if !is_current(state, generation) {
+        return;
+    }
+    let mut error = None;
+    {
         let mut st = state.borrow_mut();
-        if st.restart_pending {
-            st.restart_pending = false;
-            true
-        } else {
-            false
+        st.computing = false;
+        st.compute_start = None;
+        // A cancelled preview must not disarm a full pass requested
+        // in the meantime; `maybe_restart` needs that flag.
+        if !st.restart_pending {
+            st.final_pass = false;
         }
-    };
+        if cancelled && st.user_cancelled {
+            st.status = frontend::gettext("Calcul annulé.").to_string();
+        } else if !cancelled {
+            st.status = message.clone();
+            error = Some(message);
+        }
+        // Keep the Stop flag until `maybe_restart` has applied its guard.
+    }
+    preview::refresh_actions(state, widgets);
+    preview::update_status_labels(state, widgets);
+    if let Some(error) = error {
+        preview::notify_error(state, widgets, &error);
+    }
+    maybe_restart(state, widgets);
+    state.borrow_mut().user_cancelled = false;
+}
+
+fn take_restart_request(st: &mut State) -> bool {
+    if st.user_cancelled {
+        st.restart_pending = false;
+        false
+    } else {
+        std::mem::take(&mut st.restart_pending)
+    }
+}
+
+fn maybe_restart(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
+    let restart = take_restart_request(&mut state.borrow_mut());
     if restart {
         // `final_pass` is kept across the stale result that ended the
         // previous worker: `start_compute` reads it to choose the resolution
@@ -861,12 +966,14 @@ fn run_worker(
     generation: u64,
     tx: async_channel::Sender<Msg>,
     full_resolution: bool,
+    scale: f32,
 ) {
+    let src = worker_source(src, scale);
     let started = Instant::now();
     let elapsed = || started.elapsed().as_millis() as u64;
 
     if params.transparent || params.algorithm == Algorithm::Halftone {
-        match filter::apply_rgba(src.as_ref(), &params) {
+        match filter::apply_rgba_with_cancel(src.as_ref(), &params, &cancel) {
             Ok((image, dots)) => {
                 let msg = if cancel.load(Ordering::SeqCst) {
                     Msg::Failed {
@@ -890,7 +997,7 @@ fn run_worker(
                 let _ = tx.send_blocking(Msg::Failed {
                     generation,
                     message: frontend::gettext("Erreur : {e}").replace("{e}", &e.to_string()),
-                    cancelled: filter::is_cancelled(&e),
+                    cancelled: cancel.load(Ordering::SeqCst) || filter::is_cancelled(&e),
                 });
             }
         }
@@ -899,6 +1006,9 @@ fn run_worker(
 
     let mut last_preview = Instant::now();
     let mut publish = |iter: usize, total: usize, preview: &RgbImage| {
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
         let _ = tx.send_blocking(Msg::Progress {
             generation,
             done: iter,
@@ -927,20 +1037,29 @@ fn run_worker(
 
     match result {
         Ok((dst, dots)) => {
-            let _ = tx.send_blocking(Msg::Done {
-                generation,
-                params_revision,
-                image: frontend::rgb_to_rgba_opaque(&dst),
-                dots,
-                elapsed_ms: elapsed(),
-                full_resolution,
+            let cancelled = cancel.load(Ordering::SeqCst);
+            let _ = tx.send_blocking(if cancelled {
+                Msg::Failed {
+                    generation,
+                    message: String::new(),
+                    cancelled: true,
+                }
+            } else {
+                Msg::Done {
+                    generation,
+                    params_revision,
+                    image: frontend::rgb_to_rgba_opaque(&dst),
+                    dots,
+                    elapsed_ms: elapsed(),
+                    full_resolution,
+                }
             });
         }
         Err(e) => {
             let _ = tx.send_blocking(Msg::Failed {
                 generation,
                 message: frontend::gettext("Erreur : {e}").replace("{e}", &e.to_string()),
-                cancelled: filter::is_cancelled(&e),
+                cancelled: cancel.load(Ordering::SeqCst) || filter::is_cancelled(&e),
             });
         }
     }
@@ -1036,5 +1155,59 @@ mod tests {
         }
         assert_eq!((2i32 + 1).rem_euclid(3) as usize, 0);
         assert_eq!((0i32 - 1).rem_euclid(3) as usize, 2);
+    }
+
+    #[test]
+    fn variance_ticks_only_mark_density_for_the_shared_debounce() {
+        let (tx, _rx) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(State::new(tx)));
+        queue_density(&state);
+        assert!(!state.borrow().density_pending, "aucune image chargée");
+
+        state.borrow_mut().src_rgb = Some(Arc::new(RgbImage::new(8, 6)));
+        queue_density(&state);
+        queue_density(&state);
+        assert!(state.borrow().density_pending);
+        assert_eq!(
+            state.borrow().density_generation.load(Ordering::Acquire),
+            0,
+            "aucun worker ne doit être lancé avant le debounce"
+        );
+    }
+
+    #[test]
+    fn workers_downsample_only_when_needed() {
+        let source = Arc::new(RgbImage::new(8, 6));
+        let full = worker_source(Arc::clone(&source), 1.0);
+        assert!(Arc::ptr_eq(&full, &source));
+
+        let preview = worker_source(source, 0.5);
+        assert_eq!(preview.dimensions(), (4, 3));
+    }
+
+    #[test]
+    fn stop_blocks_a_pending_restart() {
+        let (tx, _rx) = async_channel::unbounded();
+        let mut state = State::new(tx);
+        state.restart_pending = true;
+        assert!(take_restart_request(&mut state));
+        assert!(!state.restart_pending);
+
+        state.restart_pending = true;
+        state.user_cancelled = true;
+        assert!(!take_restart_request(&mut state));
+        assert!(!state.restart_pending);
+    }
+
+    #[test]
+    fn result_publication_rejects_cancellation_and_old_generations() {
+        let (tx, _rx) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(State::new(tx)));
+        state.borrow().generation.store(3, Ordering::Release);
+
+        assert!(can_publish_result(&state, 3));
+        assert!(!can_publish_result(&state, 2));
+        state.borrow().cancel.store(true, Ordering::SeqCst);
+        assert!(!can_publish_result(&state, 3));
     }
 }

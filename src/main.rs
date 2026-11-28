@@ -1104,16 +1104,18 @@ fn process_one(
                 image::DynamicImage::ImageRgb8(frontend::flatten_rgba_on_bg(&dst, params.bg_color))
             };
             let dst = pointimg::color::convert_from_srgb(source, profile)?;
-            frontend::atomic_image_save(output, |tmp| {
-                save_dynamic_with_profile(&dst, Some(bytes), tmp)
+            let format = image::ImageFormat::from_path(output)?;
+            frontend::atomic_image_save_to(output, |file| {
+                save_dynamic_with_profile(&dst, Some(bytes), file, format)
             })
             .with_context(|| {
                 frontend::gettext("Impossible de sauvegarder '{}'")
                     .replace("{}", &output.display().to_string())
             })?;
         } else {
-            frontend::atomic_image_save(output, |tmp| {
-                save_rgba_for_output(&dst, params.bg_color, tmp)
+            let format = image::ImageFormat::from_path(output)?;
+            frontend::atomic_image_save_to(output, |file| {
+                save_rgba_to(&dst, params.bg_color, output, file, format)
             })
             .with_context(|| {
                 frontend::gettext("Impossible de sauvegarder '{}'")
@@ -1137,8 +1139,14 @@ fn process_one(
         } else {
             image::DynamicImage::ImageRgb8(dst)
         };
-        frontend::atomic_image_save(output, |tmp| {
-            save_dynamic_with_profile(&dst, output_profile.as_ref().map(|(_, bytes)| bytes), tmp)
+        let format = image::ImageFormat::from_path(output)?;
+        frontend::atomic_image_save_to(output, |file| {
+            save_dynamic_with_profile(
+                &dst,
+                output_profile.as_ref().map(|(_, bytes)| bytes),
+                file,
+                format,
+            )
         })
         .with_context(|| {
             frontend::gettext("Impossible de sauvegarder '{}'")
@@ -1152,78 +1160,85 @@ fn process_one(
     Ok(())
 }
 
+#[cfg(test)]
 fn save_rgba_for_output(
     image: &RgbaImage,
     bg: [u8; 3],
     path: &std::path::Path,
 ) -> image::ImageResult<()> {
-    // PNG/WebP/TIFF preserve alpha; otherwise composite onto the background.
+    let format = image::ImageFormat::from_path(path)?;
+    let mut file = std::fs::File::create(path).map_err(image::ImageError::IoError)?;
+    save_rgba_to(image, bg, path, &mut file, format)
+}
+
+fn save_rgba_to(
+    image: &RgbaImage,
+    bg: [u8; 3],
+    path: &std::path::Path,
+    file: &mut std::fs::File,
+    format: image::ImageFormat,
+) -> image::ImageResult<()> {
+    // PNG/WebP/TIFF/AVIF preserve alpha; otherwise composite onto the background.
     if frontend::extension_preserves_alpha(path) {
-        return image.save(path);
+        return image.write_to(file, format);
     }
-    frontend::flatten_rgba_on_bg(image, bg).save(path)
+    frontend::flatten_rgba_on_bg(image, bg).write_to(file, format)
 }
 
 fn save_dynamic_with_profile(
     image: &image::DynamicImage,
     profile: Option<&Vec<u8>>,
-    path: &std::path::Path,
+    file: &mut std::fs::File,
+    format: image::ImageFormat,
 ) -> image::ImageResult<()> {
     let Some(profile) = profile else {
-        return image.save(path);
+        return image.write_to(file, format);
     };
-    let file = std::fs::File::create(path).map_err(image::ImageError::IoError)?;
     let (width, height) = image.dimensions();
     let (bytes, color_type) = if image.color().has_alpha() {
         (image.to_rgba8().into_raw(), ExtendedColorType::Rgba8)
     } else {
         (image.to_rgb8().into_raw(), ExtendedColorType::Rgb8)
     };
-    match path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
-        Some("png") => {
+    match format {
+        image::ImageFormat::Png => {
             let mut encoder = image::codecs::png::PngEncoder::new(file);
             encoder
                 .set_icc_profile(profile.clone())
                 .map_err(image::ImageError::Unsupported)?;
             encoder.write_image(&bytes, width, height, color_type)
         }
-        Some("jpg") | Some("jpeg") => {
+        image::ImageFormat::Jpeg => {
             let mut encoder = image::codecs::jpeg::JpegEncoder::new(file);
             encoder
                 .set_icc_profile(profile.clone())
                 .map_err(image::ImageError::Unsupported)?;
             encoder.write_image(&bytes, width, height, color_type)
         }
-        Some("webp") => {
+        image::ImageFormat::WebP => {
             let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(file);
             encoder
                 .set_icc_profile(profile.clone())
                 .map_err(image::ImageError::Unsupported)?;
             encoder.write_image(&bytes, width, height, color_type)
         }
-        Some("tif") | Some("tiff") => {
+        image::ImageFormat::Tiff => {
             let mut encoder = image::codecs::tiff::TiffEncoder::new(file);
             encoder
                 .set_icc_profile(profile.clone())
                 .map_err(image::ImageError::Unsupported)?;
             encoder.write_image(&bytes, width, height, color_type)
         }
-        Some("avif") => {
+        image::ImageFormat::Avif => {
             // The AVIF encoder of the `image` crate cannot embed an ICC
             // profile. Do not drop it silently.
             log::warn!(
                 "{}",
                 frontend::gettext("Le profil ICC n'est pas intégré dans les fichiers AVIF")
             );
-            drop(file);
-            image.save(path)
+            image.write_to(file, format)
         }
-        _ => image.save(path),
+        _ => image.write_to(file, format),
     }
 }
 

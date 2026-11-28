@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use super::App;
 use super::HistoryEntry;
+use super::LoadSlot;
 use super::format::describe_parameter_change;
 use super::io;
 use pointimg::filter::{self, FilterParams};
@@ -98,17 +99,17 @@ impl App {
             self.folder_index = Some(index);
         }
         let generation = self.load_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        // Clear under the same lock used by publishers. Together with the
+        // generation check in `publish_load_result`, an older loader can no
+        // longer overwrite a newer request in the check-then-write window.
+        *self.load_slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.status = frontend::gettext("Chargement de l'image…").to_string();
         let slot = Clone::clone(&self.load_slot);
         let load_generation = Clone::clone(&self.load_generation);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = load_from_disk(&path);
-            // A newer load may have been requested while this one was
-            // decoding: do not overwrite its result.
-            if load_generation.load(Ordering::Acquire) == generation {
-                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, result));
-            }
+            publish_load_result(&slot, &load_generation, generation, result);
             ctx.request_repaint();
         });
     }
@@ -220,6 +221,10 @@ impl App {
         }
         self.user_cancelled = true;
         self.status = frontend::gettext("Annulation…").to_string();
+        // Synchronize with the worker's final check-and-write. The worker
+        // holds this lock while publishing; raising cancellation under the
+        // same lock makes the boundary unambiguous.
+        let _publication = self.result.lock().unwrap_or_else(|e| e.into_inner());
         self.cancel.store(true, Ordering::Release);
         // Neither the debounce nor the pending finalization may resurrect a
         // compute the user explicitly stopped.
@@ -438,6 +443,29 @@ impl App {
     }
 }
 
+/// Publishes a load only while its generation is still the newest.
+///
+/// The current-generation check and the write share the slot lock. A request
+/// increments the counter before clearing that same slot, so either an old
+/// writer runs first and is cleared, or it observes the new counter and is
+/// rejected.
+fn publish_load_result(
+    slot: &LoadSlot,
+    current_generation: &std::sync::atomic::AtomicU64,
+    generation: u64,
+    result: Result<super::LoadedImage, String>,
+) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let is_newest = slot
+        .as_ref()
+        .is_none_or(|(published, _)| generation >= *published);
+    if !is_newest || current_generation.load(Ordering::Acquire) != generation {
+        return false;
+    }
+    *slot = Some((generation, result));
+    true
+}
+
 /// Reads and decodes an image for the background loader.
 ///
 /// The dimensions are read before the full decode so that an empty image is
@@ -493,5 +521,37 @@ mod tests {
         let path = dir.path().join("missing.png");
         let error = load_from_disk(&path).err().expect("erreur attendue");
         assert!(!error.is_empty(), "le chargeur doit expliquer l'échec");
+    }
+
+    #[test]
+    fn load_publication_rejects_an_obsolete_generation() {
+        let current = std::sync::atomic::AtomicU64::new(1);
+        let slot: LoadSlot = Default::default();
+
+        assert!(publish_load_result(
+            &slot,
+            &current,
+            1,
+            Err("first".to_string()),
+        ));
+        current.store(2, Ordering::Release);
+        assert!(publish_load_result(
+            &slot,
+            &current,
+            2,
+            Err("second".to_string()),
+        ));
+
+        // Simulate an older worker finishing after the newer publication.
+        assert!(!publish_load_result(
+            &slot,
+            &current,
+            1,
+            Err("stale".to_string()),
+        ));
+        let published = slot.lock().unwrap();
+        let (generation, result) = published.as_ref().expect("résultat publié");
+        assert_eq!(*generation, 2);
+        assert!(matches!(result, Err(message) if message == "second"));
     }
 }
