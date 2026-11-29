@@ -60,7 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   superseded runs on the same ref, bounds every job with `timeout-minutes` and
   pins Ubuntu runners to 24.04 — `ubuntu-latest` moving to 26.04 renamed Mesa's
   lavapipe ICD and broke the GPU job. The `docs` job now fails on rustdoc
-  warnings (`-D warnings`).
+  warnings (`-D warnings`). Each suite now runs once per OS: the GTK job tests
+  only its binary, while GPU parity keeps its dedicated job.
 - **GPU density pass**: the wgpu instance, device and compute pipeline are
   created once and cached instead of being rebuilt on every preview recompute.
   `gpu_available()` now checks that a device can actually be created, and the

@@ -66,7 +66,8 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   avec `timeout-minutes` et épingle les runners Ubuntu sur 24.04 —
   `ubuntu-latest` passant à 26.04 a renommé l'ICD lavapipe de Mesa et cassé le
   job GPU. Le job `docs` échoue désormais sur les avertissements rustdoc
-  (`-D warnings`).
+  (`-D warnings`). Les suites sont exécutées une seule fois par OS : le job GTK
+  ne teste que son binaire et le GPU conserve son job de parité dédié.
 - **Passe de densité GPU** : l'instance, le device et le pipeline de calcul wgpu
   sont créés une seule fois puis mis en cache au lieu d'être reconstruits à
   chaque recalcul d'aperçu. `gpu_available()` vérifie maintenant qu'un device

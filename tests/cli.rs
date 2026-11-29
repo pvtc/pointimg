@@ -410,9 +410,8 @@ fn the_real_cause_is_reported_for_single_and_batch_failures() {
         ])
         .assert()
         .failure()
-        .stderr(predicate::str::contains(
-            "fichier(s) n'ont pas pu être traité(s)",
-        ))
+        .stderr(predicate::str::contains("a.png"))
+        .stderr(predicate::str::contains("b.png"))
         .stderr(predicate::str::contains("min_radius"));
 }
 
@@ -500,7 +499,7 @@ fn preset_version_is_checked_in_flat_and_nested_documents() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("999"))
-        .stderr(predicate::str::contains("version de preset"));
+        .stderr(predicate::str::contains("version"));
 
     // A malformed nested document used to fall back to a flat parse, whose
     // "missing field `algorithm`" blamed the wrong place.
@@ -537,7 +536,8 @@ fn colliding_batch_outputs_are_rejected() {
         .failure()
         .stderr(predicate::str::contains("x.jpg"))
         .stderr(predicate::str::contains("x.png"))
-        .stderr(predicate::str::contains("collision"));
+        // French says "collision", English says "colliding".
+        .stderr(predicate::str::contains("collision").or(predicate::str::contains("colliding")));
 }
 
 #[test]
