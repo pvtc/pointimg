@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Density map**: the summed-area tables are now built in parallel row
+  blocks (fixed block size, so the values do not depend on the thread count),
+  the per-pixel query runs row by row without a division per pixel, and the
+  normalization is parallel too. Measured 26.8 ms → ~14 ms on a 2048×2048
+  image, which speeds up every algorithm since all of them pay for this map.
 - **Irrelevant settings are greyed out instead of hidden**: both interfaces now
   use the same `frontend::setting_applies` policy to disable controls that
   cannot change the current render — grid columns outside Grid, Lloyd

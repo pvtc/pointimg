@@ -461,14 +461,19 @@ statistics in O(1) per pixel, instead of O(81) for the naive 9×9 loop approach.
 
 **Phase 1 — SAT Construction:**
 
-Six prefix-sum tables of dimensions `(w+1)×(h+1)` are built (zero-padded):
-- `sum_r, sum_g, sum_b` — sum of channel values
-- `sq_r, sq_g, sq_b` — sum of squares (for variance calculation)
+Two `f64` prefix-sum tables of dimensions `(w+1)×(h+1)` are built (zero-padded):
+- `sum_l` — sum of luminance
+- `sq_l` — sum of squared luminance (for the variance)
 
-Each table is filled in one pass with the classic SAT formula:
+Each table is filled with the classic SAT formula:
 ```
 SAT[y][x] = val + SAT[y-1][x] + SAT[y][x-1] − SAT[y-1][x-1]
 ```
+A prefix sum is sequential along both axes, so the construction runs in
+**row blocks**: every block computes its local SAT in parallel
+(`rayon::par_chunks_mut`), the block totals are then prefix-summed sequentially
+and each block receives a per-column offset. The block size is constant, so the
+values do not depend on the number of threads.
 
 **Phase 2 — Per-Pixel Query:**
 
@@ -505,7 +510,8 @@ sum = SAT[y2][x2] − SAT[y1][x2] − SAT[y2][x1] + SAT[y1][x1]
    - `sensitivity=1` → `density = norm` (maximum redistribution)
 
 **Complexity:** O(W×H) for SAT construction + O(W×H) for queries.
-**Parallelism:** row-major queries via `rayon::par_iter` (SATs are read-only).
+**Parallelism:** SAT construction in row blocks, row-major queries
+(`par_chunks_mut`, no per-pixel division) and normalization via `rayon`.
 
 ---
 

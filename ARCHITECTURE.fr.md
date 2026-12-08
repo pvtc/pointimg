@@ -298,10 +298,15 @@ Deux tables `f64` à prefix-sum de dimensions `(w+1)×(h+1)` sont construites (z
 - `sum_l` — somme de la luminance
 - `sq_l` — somme des carrés de luminance (pour le calcul de variance)
 
-Chaque table est remplie en une passe avec la formule SAT classique :
+Chaque table est remplie avec la formule SAT classique :
 ```
 SAT[y][x] = val + SAT[y-1][x] + SAT[y][x-1] − SAT[y-1][x-1]
 ```
+Le préfixe étant séquentiel le long des deux axes, la construction se fait par
+**blocs de lignes** : chaque bloc calcule son SAT local en parallèle
+(`rayon::par_chunks_mut`), puis les totaux de blocs sont préfixés séquentiellement
+et chaque bloc reçoit un décalage par colonne. La taille de bloc est constante,
+donc les valeurs obtenues ne dépendent pas du nombre de threads.
 
 **Phase 2 — Requête par pixel :**
 
@@ -338,7 +343,8 @@ sum = SAT[y2][x2] − SAT[y1][x2] − SAT[y2][x1] + SAT[y1][x1]
    - `sensitivity=1` → `density = norm` (redistribution maximale)
 
 **Complexité :** O(W×H) pour la construction des SAT + O(W×H) pour les requêtes.
-**Parallélisme :** requêtes row-major via `rayon::par_iter` (les SAT sont en lecture seule).
+**Parallélisme :** construction des SAT par blocs de lignes, requêtes par lignes
+(`par_chunks_mut`, sans division par pixel) et normalisation via `rayon`.
 
 ---
 

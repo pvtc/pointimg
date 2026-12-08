@@ -9,6 +9,12 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Modifié
 
+- **Carte de densité** : les tables d'aires sommées sont désormais construites
+  par blocs de lignes en parallèle (taille de bloc fixe, donc les valeurs ne
+  dépendent pas du nombre de threads), la requête par pixel se fait ligne par
+  ligne sans division par pixel, et la normalisation est parallèle aussi.
+  Mesuré 26,8 ms → ~14 ms sur une image 2048×2048, ce qui accélère tous les
+  algorithmes puisqu'ils paient tous cette carte.
 - **Les réglages sans effet sont grisés au lieu d'être masqués** : les deux
   interfaces utilisent la même politique `frontend::setting_applies` pour
   désactiver les contrôles qui ne peuvent pas changer le rendu courant —
