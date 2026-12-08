@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adjustment needed here is `egui::Id::new` → `egui::Id::unique`, renamed
   upstream. Dependabot now groups the two crates: split, each bump left the
   lockfile inconsistent and every `--locked` check failed.
+- **Audit**: the configuration moves to `.cargo/audit.toml`, the only location
+  `cargo audit` reads (the former root `audit.toml` was silently ignored).
+  `serde_json` 1.0.157 fixes RUSTSEC-2026-0649/0650 in the criterion-only dev
+  graph, and `pin-project-lite` 0.2.19 replaces the yanked 0.2.18. The
+  unmaintained advisories for `zvariant`, `zvariant_derive` and `zbus_names`
+  (merged into `zbus` 6) are documented and ignored: they only reach the Linux
+  `gui` build through AccessKit's AT-SPI bridge, whose stack still depends on
+  zbus 5.
 - **Dependencies**: `log` 0.4.35, `moxcms` 0.9.2, `toml` 1.2.3, `clap` 4.6.10,
   `anyhow` 1.0.105, `env_logger` 0.11.12, `pollster` 1.0.3 and `rfd` 0.18;
   GitHub Actions `checkout` v7, `upload-artifact` v7, `download-artifact` v8

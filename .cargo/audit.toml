@@ -1,0 +1,24 @@
+# cargo-audit configuration.
+
+[advisories]
+# Informational "unmaintained" advisories, with no known vulnerability.
+#
+# `encoding` (RUSTSEC-2021-0153) is pulled by `gettext`, used to parse the
+# translation catalogues; replacing it would mean replacing `gettext`.
+#
+# `paste` (RUSTSEC-2024-0436) is only pulled by `ravif`/`rav1e`, the AVIF
+# encoder of the optional `avif` feature.
+#
+# `zvariant`, `zvariant_derive` and `zbus_names` (RUSTSEC-2026-0370/0371/0372)
+# were merged into `zbus` 6 (`wire` module) and are no longer published on
+# their own. They only reach the Linux `gui` build: eframe → egui-winit →
+# accesskit_winit → accesskit_unix → atspi → zbus 5. The
+# AccessKit/atspi stack has no release on zbus 6 yet; dropping it to silence
+# the warning would remove screen-reader support.
+ignore = [
+    "RUSTSEC-2021-0153",
+    "RUSTSEC-2024-0436",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+]

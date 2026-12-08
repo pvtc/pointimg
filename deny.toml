@@ -5,14 +5,23 @@
 #
 #   cargo deny check
 #
-# The ignored advisory is a maintenance notice, not a vulnerability:
+# The ignored advisories are maintenance notices, not vulnerabilities:
 # - RUSTSEC-2021-0153 (`encoding`): pulled by `gettext`, used for catalogue
 #   parsing only. Replacing it would mean replacing `gettext` itself.
+# - RUSTSEC-2026-0370/0371/0372 (`zvariant`, `zvariant_derive`, `zbus_names`):
+#   merged into `zbus` 6 and no longer published standalone. They only reach
+#   the Linux `gui` build through AccessKit's AT-SPI bridge, whose stack still
+#   uses zbus 5; removing it would remove screen-reader support.
 #   (`paste`, RUSTSEC-2024-0436, is only pulled by the optional AVIF backend
-#   and is ignored in `audit.toml` for `cargo audit`.)
+#   and is ignored in `.cargo/audit.toml` for `cargo audit`.)
 
 [advisories]
-ignore = ["RUSTSEC-2021-0153"]
+ignore = [
+    "RUSTSEC-2021-0153",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0372",
+]
 
 [licenses]
 allow = [

@@ -888,7 +888,7 @@ flatpak-builder --show-manifest packaging/flatpak/io.github.pvtc.pointimg-gtk.ym
 cargo install cargo-audit
 cargo audit
 # Note : la cible optionnelle `avif` tire `paste` (RUSTSEC-2024-0436, alerte de
-# maintenance) documentée dans audit.toml — non bloquant.
+# maintenance) documentée dans .cargo/audit.toml — non bloquant.
 
 # cargo-deny — licences, versions dupliquées et origines des sources
 cargo install cargo-deny
