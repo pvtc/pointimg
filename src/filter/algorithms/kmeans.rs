@@ -171,27 +171,27 @@ where
     let chunk_rows = (height as usize).div_ceil(n_chunks);
     let n_chunks = (height as usize).div_ceil(chunk_rows.max(1));
 
+    // Pre-allocate reusable buffers to avoid per-iteration allocations.
+    let mut positions: Vec<(f32, f32)> = vec![(0.0, 0.0); k];
+    let mut centers_norm: Vec<[f32; 5]> = vec![[0.0; 5]; k];
+
     for iter in 0..iters {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
 
-        // Grid over the center positions (rebuilt each iteration, O(k)).
-        let positions: Vec<(f32, f32)> = centers.iter().map(|c| (c[0], c[1])).collect();
+        // Update positions and normalized centers in place (reused buffers).
+        for (i, c) in centers.iter().enumerate() {
+            positions[i] = (c[0], c[1]);
+            centers_norm[i] = [
+                c[0] / w_f,
+                c[1] / h_f,
+                c[2] / 255.0,
+                c[3] / 255.0,
+                c[4] / 255.0,
+            ];
+        }
         let grid = SeedGrid::new(&positions, width, height);
-
-        let centers_norm: Vec<[f32; 5]> = centers
-            .iter()
-            .map(|c| {
-                [
-                    c[0] / w_f,
-                    c[1] / h_f,
-                    c[2] / 255.0,
-                    c[3] / 255.0,
-                    c[4] / 255.0,
-                ]
-            })
-            .collect();
 
         let partials: Vec<(Vec<[f64; 5]>, Vec<u64>)> = (0..n_chunks)
             .into_par_iter()
