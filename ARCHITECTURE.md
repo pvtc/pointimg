@@ -307,7 +307,10 @@ L'algorithme `--halftone` active un pipeline alternatif (bypass `algorithm`):
    `bg_color` si non-transparent) et applique chaque dot en mode multiply
    (transmission mask) — soustractif, commutatif: Magenta + Jaune = Rouge.
    `blend_multiply_coverage` rasterise un dot anti-aliasé (AA 4×4) et multiplie
-   son mask par la couverture alpha.
+   son mask par la couverture alpha. Le compositing se fait lui aussi par
+   bandes parallèles (`draw_halftone_bands`) : le multiply agit pixel par
+   pixel et chaque bande rejoue l'ordre global des dots, donc le résultat
+   arrondi en u8 reste identique au parcours séquentiel.
 
 Les canaux K/C/M/Y sont totalement indépendantes de `algorithm` (Grid, Voronoi,
 etc.) — `--halftone` override complètement le pipeline historique.
@@ -731,10 +734,12 @@ order (largest to smallest) is done on a local copy of the slice.
    - Large dots occupy the background (uniform zones).
    - Small detail dots overlap in the foreground.
 4. **Parallel bands (rayon):** `render`/`render_rgba` split the canvas into
-   horizontal bands. Each band draws all dots in the global sort order but
-   clips pixels to its own rows, so the result is identical to the
-   sequential draw — determined via `draw_dot_clipped` + a per-band write
-   closure (`blend_rgb_band`/`blend_rgba_band`).
+   horizontal bands. Each band replays the dots in the global sort order,
+   restricted by `band_buckets` to those whose bounding box intersects it
+   (O(dots + overlaps) instead of O(bands × dots)), and clips pixels to its
+   own rows, so the result is identical to the sequential draw — determined
+   via `draw_dot_clipped` + a per-band write closure
+   (`blend_rgb_band`/`blend_rgba_band`).
 5. Each dot is drawn anti-aliased according to `params.dot_shape`
    (custom implementation, not `imageproc`):
 

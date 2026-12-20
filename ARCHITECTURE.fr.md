@@ -567,10 +567,12 @@ dessin (du plus grand au plus petit) est effectué sur une copie locale du slice
    - Les grands points occupent l'arrière-plan (zones uniformes).
    - Les petits points de détail se superposent au premier plan.
 4. **Bandes parallèles (rayon) :** `render`/`render_rgba` découpent le canvas
-   en bandes horizontales. Chaque bande applique tous les dots dans l'ordre
-   global par rayon en bornant les pixels à ses lignes — résultat identique
-   au dessin séquentiel — via `draw_dot_clipped` et une closure d'écriture
-   par bande (`blend_rgb_band`/`blend_rgba_band`).
+   en bandes horizontales. Chaque bande rejoue les dots dans l'ordre global
+   par rayon, restreints par `band_buckets` à ceux dont la boîte englobante
+   la croise (O(dots + chevauchements) au lieu de O(bandes × dots)), en
+   bornant les pixels à ses lignes — résultat identique au dessin séquentiel
+   — via `draw_dot_clipped` et une closure d'écriture par bande
+   (`blend_rgb_band`/`blend_rgba_band`).
 5. Chaque point est dessiné selon `params.dot_shape` (implémentation custom,
    pas de `imageproc`) :
 

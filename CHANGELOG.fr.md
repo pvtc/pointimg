@@ -9,6 +9,23 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Modifié
 
+- **Rendu halftone en bandes parallèles** : le compositeur multiply était la
+  dernière passe de dessin entièrement séquentielle. Comme le chemin RGB/RGBA, il
+  découpe désormais le canvas en bandes horizontales ; le multiply agit pixel par
+  pixel et chaque bande rejoue l'ordre global des dots, donc le résultat arrondi
+  en `u8` est identique bit à bit à la boucle séquentielle. Mesuré 11,4 ms →
+  6,6 ms sur le benchmark CMYK 400×400 (−42 %), 10,9 ms → 7,9 ms pour
+  dominant-6.
+- **Tramage ordonné parallélisé** : Bayer 4×4/8×8 ne propagent rien d'un pixel à
+  l'autre, les lignes sont donc traitées avec rayon ; la sortie est inchangée (un
+  test de régression sur le nombre de threads le garantit). Mesuré 4,9 ms →
+  3,0–3,6 ms sur le nouveau benchmark `rgba/palette-bayer8` (−26 à −38 %).
+- **Le rendu en bandes saute les dots hors bande** : `band_buckets` indexe les
+  dots une fois par bande, ce qui fait passer le parcours par bande de
+  O(bandes × dots) à O(dots + chevauchements). L'ordre des dots dans chaque
+  bande est préservé, donc l'image rendue est identique. Mesuré −5 % sur le
+  benchmark halftone CMYK (les autres groupes sont dans le bruit de cette
+  machine).
 - **Carte de densité** : les tables d'aires sommées sont désormais construites
   par blocs de lignes en parallèle (taille de bloc fixe, donc les valeurs ne
   dépendent pas du nombre de threads), la requête par pixel se fait ligne par

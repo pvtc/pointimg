@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Halftone renderer in parallel bands**: the multiply compositor was the last
+  fully sequential drawing pass. Like the RGB/RGBA path it now splits the canvas
+  into horizontal bands; multiply acts per pixel and each band replays the
+  global dot order, so the rounded `u8` result is bit-for-bit identical to the
+  sequential loop. Measured 11.4 ms → 6.6 ms on the 400×400 CMYK benchmark
+  (−42 %), 10.9 ms → 7.9 ms for dominant-6.
+- **Ordered dithering parallelized**: Bayer 4×4/8×8 propagate nothing from one
+  pixel to the next, so the rows are now processed with rayon; the output is
+  unchanged (a thread-count regression test pins it). Measured 4.9 ms →
+  3.0–3.6 ms on the new `rgba/palette-bayer8` benchmark (−26 to −38 %).
+- **Banded render skips out-of-band dots**: `band_buckets` indexes the dots once
+  per band, turning the per-band scan from O(bands × dots) into
+  O(dots + overlaps). The dot order inside each band is preserved, so the
+  rendered image is identical. Measured −5 % on the CMYK halftone benchmark
+  (the other groups are within the noise of this machine).
 - **Density map**: the summed-area tables are now built in parallel row
   blocks (fixed block size, so the values do not depend on the thread count),
   the per-pixel query runs row by row without a division per pixel, and the
