@@ -117,6 +117,15 @@ fn bench_rgba_palette_dither(c: &mut Criterion) {
     group.bench_function("palette-dither", |b| {
         b.iter(|| filter::apply_rgba(black_box(&img), black_box(&params)).unwrap());
     });
+
+    // Ordered dithering is the other parallel path (no error propagation).
+    let ordered = FilterParams {
+        dithering: filter::Dithering::Bayer8,
+        ..params.clone()
+    };
+    group.bench_function("palette-bayer8", |b| {
+        b.iter(|| filter::apply_rgba(black_box(&img), black_box(&ordered)).unwrap());
+    });
     group.finish();
 }
 

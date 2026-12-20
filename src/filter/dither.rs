@@ -31,6 +31,7 @@
 use crate::filter::cancelled;
 use anyhow::Result;
 use image::{Rgb, RgbImage};
+use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Dithering algorithm applied to palette quantization.
@@ -233,49 +234,70 @@ pub fn bayer_matrix(n: usize) -> Vec<Vec<u32>> {
 
 /// Ordered dithering: each pixel chooses between its two closest palette
 /// colors, according to the matrix threshold at its position.
+///
+/// Every pixel is independent (no error propagation), so the rows are
+/// processed in parallel: each row writes only its own pixels and the result
+/// is bit-for-bit identical to a sequential scan.
 fn ordered_with_cancel(
     dst: &mut RgbImage,
     palette: &[[u8; 3]],
     matrix: &[Vec<u32>],
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let (w, h) = dst.dimensions();
+    let w = dst.width();
     let side = matrix.len() as u32;
     let levels = (matrix.len() * matrix.len()) as f32;
     let palette_f = palette_f32(palette);
-    for y in 0..h {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
-        }
-        for x in 0..w {
-            let p = dst.get_pixel(x, y);
-            let c = [p[0] as f32, p[1] as f32, p[2] as f32];
-            let (best, second) = two_nearest(palette, &palette_f, &c);
-            // Pattern threshold at the center of its cell: (M + 0.5) / n².
-            let threshold =
-                (matrix[(y % side) as usize][(x % side) as usize] as f32 + 0.5) / levels;
-            // Position of the pixel on the [best, second] segment: 0 = best.
-            let delta = [
-                second[0] as f32 - best[0] as f32,
-                second[1] as f32 - best[1] as f32,
-                second[2] as f32 - best[2] as f32,
-            ];
-            let offset = [
-                c[0] - best[0] as f32,
-                c[1] - best[1] as f32,
-                c[2] - best[2] as f32,
-            ];
-            let norm = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
-            let along = if norm > 0.0 {
-                ((offset[0] * delta[0] + offset[1] * delta[1] + offset[2] * delta[2]) / norm)
-                    .clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            dst.put_pixel(x, y, Rgb(if along > threshold { second } else { best }));
-        }
+    let interrupted = AtomicBool::new(false);
+    dst.as_mut()
+        .par_chunks_mut(w as usize * 3)
+        .enumerate()
+        .for_each(|(y, row)| {
+            if cancel.load(Ordering::Relaxed) {
+                interrupted.store(true, Ordering::Relaxed);
+                return;
+            }
+            let matrix_row = &matrix[(y as u32 % side) as usize];
+            for x in 0..w {
+                let offset = x as usize * 3;
+                let c = [
+                    row[offset] as f32,
+                    row[offset + 1] as f32,
+                    row[offset + 2] as f32,
+                ];
+                let (best, second) = two_nearest(palette, &palette_f, &c);
+                // Pattern threshold at the center of its cell: (M + 0.5) / n².
+                let threshold = (matrix_row[(x % side) as usize] as f32 + 0.5) / levels;
+                // Position of the pixel on the [best, second] segment: 0 = best.
+                let delta = [
+                    second[0] as f32 - best[0] as f32,
+                    second[1] as f32 - best[1] as f32,
+                    second[2] as f32 - best[2] as f32,
+                ];
+                let offset_from_best = [
+                    c[0] - best[0] as f32,
+                    c[1] - best[1] as f32,
+                    c[2] - best[2] as f32,
+                ];
+                let norm = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+                let along = if norm > 0.0 {
+                    ((offset_from_best[0] * delta[0]
+                        + offset_from_best[1] * delta[1]
+                        + offset_from_best[2] * delta[2])
+                        / norm)
+                        .clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let chosen = if along > threshold { second } else { best };
+                row[offset..offset + 3].copy_from_slice(&chosen);
+            }
+        });
+    if interrupted.load(Ordering::Relaxed) {
+        Err(cancelled())
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 /// Weights of the Riemersma queue: `decay^k` normalized to sum to 1.
@@ -544,6 +566,28 @@ mod tests {
             let delta = (mean_luma(&img) - reference).abs();
             assert!(delta < 6.0, "{dithering:?} : écart de luminance {delta}");
         }
+    }
+
+    #[test]
+    fn bayer_is_independent_of_the_thread_count() {
+        // Ordered dithering has no cross-pixel state: the parallel rows must
+        // reproduce the sequential scan bit for bit.
+        let source = RgbImage::from_fn(37, 23, |x, y| {
+            Rgb([(x * 7 + y) as u8, (y * 11 + x) as u8, ((x ^ y) * 5) as u8])
+        });
+        let palette: Vec<[u8; 3]> = (0..6)
+            .map(|i| [(i * 51) as u8, (255 - i * 37) as u8, (i * 29) as u8])
+            .collect();
+        let run = |threads: usize| {
+            let mut img = source.clone();
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("pool de test")
+                .install(|| apply(&mut img, &palette, Dithering::Bayer8));
+            img
+        };
+        assert_eq!(run(1).as_raw(), run(8).as_raw());
     }
 
     #[test]
