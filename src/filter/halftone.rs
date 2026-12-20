@@ -189,8 +189,10 @@ pub(crate) fn dots_halftone_linear_with_cancel(
 
 // ─── CMYK separation ─────────────────────────────────────────────────────────
 
-/// RGB → CMYK conversion with simple Under Color Removal (UCR):
-/// when C+M+Y ≥ threshold, the neutral component (min(C,M,Y)) is replaced with Black.
+/// RGB → CMYK conversion. `K = min(1-R, 1-G, 1-B) = 1 - max(R,G,B)` already is
+/// the neutral component (the classic under-color removal), and C/M/Y are
+/// normalized by the remaining headroom `1-K`; one of them is therefore always
+/// zero, so no second removal is applied to CMY.
 fn separate_cmyk(src: &RgbImage, angles: [f32; 4], cancel: &AtomicBool) -> Result<Vec<InkChannel>> {
     separate_cmyk_impl(src, angles, cancel, |p| {
         [
@@ -235,10 +237,6 @@ where
     let mut y_cov = vec![0u8; n];
     let mut k_cov = vec![0u8; n];
 
-    // UCR threshold: when the C+M+Y sum exceeds this threshold, the common part
-    // is replaced with Black. 0.3 = moderate start.
-    const UCR_THRESHOLD: f32 = 0.30;
-
     for idx in 0..n {
         if idx.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
@@ -252,20 +250,12 @@ where
         // - On a saturated color (cyan = (0,1,1)), max=1 → scale=1.0, and c=1.
         //   The previous formula tested `k_inv < 1.0`, which skipped pure cyan.
         let scale = if k < 1.0 { 1.0 / k_inv.max(1e-6) } else { 0.0 };
-        let mut c = ((1.0 - r - k) * scale).clamp(0.0, 1.0);
-        let mut m = ((1.0 - g - k) * scale).clamp(0.0, 1.0);
-        let mut y = ((1.0 - b - k) * scale).clamp(0.0, 1.0);
-        // UCR: when C+M+Y exceeds the threshold, remove the common part.
-        let sum = c + m + y;
-        if sum > UCR_THRESHOLD {
-            let grey = c.min(m).min(y); // neutral component = gray
-            c -= grey * 0.5; // removes 50% of the neutral component (partial UCR)
-            m -= grey * 0.5;
-            y -= grey * 0.5;
-            // Black takes over the component that replaces the removed neutral
-            // component. The total ink coverage stays the same on screen: that
-            // is the UCR goal. (Approximation: the exact gain is not computed.)
-        }
+        // K already carries the neutral component, so the channel reaching
+        // max(r,g,b) gives exactly 0 here: min(c,m,y) is always 0 and a second
+        // "UCR" pass on CMY would be a provable no-op.
+        let c = ((1.0 - r - k) * scale).clamp(0.0, 1.0);
+        let m = ((1.0 - g - k) * scale).clamp(0.0, 1.0);
+        let y = ((1.0 - b - k) * scale).clamp(0.0, 1.0);
         c_cov[idx] = cov_u8(c);
         m_cov[idx] = cov_u8(m);
         y_cov[idx] = cov_u8(y);

@@ -156,10 +156,13 @@ fn band_buckets(
 fn draw_sorted_bands_rgb(dst: &mut RgbImage, sorted: &[&Dot], shape: DotShape) {
     let (w, h) = dst.dimensions();
     let stride = w as usize * 3;
-    let n_bands = (rayon::current_num_threads().max(1) * 4)
-        .min(h as usize)
-        .max(1);
-    let band_rows = (h as usize).div_ceil(n_bands.max(1));
+    let n_threads = rayon::current_num_threads().max(1);
+    let target_bands = (n_threads * 4).min(h as usize).max(1);
+    // Compute band_rows, then derive the ACTUAL number of bands that
+    // par_chunks_mut will produce. Using target_bands directly can cause
+    // ceil(h / band_rows) != target_bands, leaving some buckets unrendered.
+    let band_rows = (h as usize).div_ceil(target_bands);
+    let n_bands = (h as usize).div_ceil(band_rows);
     let buckets = band_buckets(
         sorted.iter().map(|dot| dot_y_range(dot, shape, h)),
         n_bands,
@@ -698,10 +701,10 @@ fn draw_sorted_bands_rgba(
     let interrupted = AtomicBool::new(false);
     let (w, h) = dst.dimensions();
     let stride = w as usize * 4;
-    let n_bands = (rayon::current_num_threads().max(1) * 4)
-        .min(h as usize)
-        .max(1);
-    let band_rows = (h as usize).div_ceil(n_bands.max(1));
+    let n_threads = rayon::current_num_threads().max(1);
+    let target_bands = (n_threads * 4).min(h as usize).max(1);
+    let band_rows = (h as usize).div_ceil(target_bands);
+    let n_bands = (h as usize).div_ceil(band_rows);
     let buckets = band_buckets(
         sorted.iter().map(|dot| dot_y_range(dot, shape, h)),
         n_bands,
@@ -914,10 +917,10 @@ fn draw_halftone_bands(
 ) -> Result<()> {
     let (w, h) = dst.dimensions();
     let stride = w as usize * 4;
-    let n_bands = (rayon::current_num_threads().max(1) * 4)
-        .min(h as usize)
-        .max(1);
-    let band_rows = (h as usize).div_ceil(n_bands.max(1));
+    let n_threads = rayon::current_num_threads().max(1);
+    let target_bands = (n_threads * 4).min(h as usize).max(1);
+    let band_rows = (h as usize).div_ceil(target_bands);
+    let n_bands = (h as usize).div_ceil(band_rows);
     let buckets = band_buckets(
         dots.iter().map(|dot| dot_y_range(dot, shape, h)),
         n_bands,

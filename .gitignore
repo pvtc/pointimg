@@ -5,6 +5,7 @@
 *.png
 !assets/
 !assets/**
+!tests/references/**
 .idea
 
 # Python bytecode (scripts/sync-i18n.py)

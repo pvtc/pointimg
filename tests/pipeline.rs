@@ -72,6 +72,20 @@ fn chaque_controle_nomme_le_champ_quil_refuse() {
             angle_deg: 0.0,
         }
     });
+    // NaN comparisons are all false: these reach `validate_finite`, which must
+    // name the field instead of letting a NaN angle blank the render.
+    refuse("ellipse_aspect", |p| {
+        p.dot_shape = DotShape::Ellipse {
+            aspect: f32::NAN,
+            angle_deg: 0.0,
+        }
+    });
+    refuse("ellipse_angle_deg", |p| {
+        p.dot_shape = DotShape::Ellipse {
+            aspect: 1.5,
+            angle_deg: f32::INFINITY,
+        }
+    });
     // The missing ink mode is a special case: the message talks about
     // the algorithm, not about a field.
     let params = FilterParams {

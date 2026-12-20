@@ -743,15 +743,16 @@ order (largest to smallest) is done on a local copy of the slice.
 5. Each dot is drawn anti-aliased according to `params.dot_shape`
    (custom implementation, not `imageproc`):
 
-**Anti-aliasing (`coverage_aa` + `blend_coverage`):** each dot is rasterized
-with 4×4 supersampling (16 coverage levels per pixel). A corner pretest gives
-two fast paths — if all 4 pixel corners are inside the (convex) shape, the
-pixel is painted opaquely; if all 4 are outside *and* the centroid is
-outside, the pixel is skipped. Only edge pixels fall through to the 4×4
-subsample loop, keeping the cost low while eliminating the staircase
-aliasing of the previous all-or-nothing test. The dot center is kept as
-`f32` (sub-pixel position), so small dots and slight offsets never snap to
-integer coordinates.
+**Anti-aliasing (`coverage_aa` + the band blend helpers):** each dot is
+rasterized with 4×4 supersampling (16 coverage levels per pixel). A corner
+pretest gives one fast path: if all 4 pixel corners are inside the (convex)
+shape, the pixel is painted opaquely. Otherwise the pixel falls through to the
+4×4 subsample loop. There is deliberately no skip path: four outside corners
+(even with an outside centroid) do not prove that a convex shape misses the
+pixel. Only edge pixels pay for the 16 samples, keeping the cost low while
+eliminating the staircase aliasing of the previous all-or-nothing test. The dot
+center is kept as `f32` (sub-pixel position), so small dots and slight offsets
+never snap to integer coordinates.
 
 **Dithering (`floyd_steinberg`):** when `palette_size` is set and `dithering`
 is true, the rendered RGB buffer is post-quantified: each pixel is replaced

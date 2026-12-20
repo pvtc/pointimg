@@ -1,6 +1,6 @@
 use crate::filter::params::{Dot, FilterParams};
 use crate::filter::render::{radius_for_dot, render, soft_cap_radius};
-use crate::filter::sampling::{importance_sample, make_rng_seed, nearest_neighbor_radii};
+use crate::filter::sampling::{make_rng_seed, nearest_neighbor_radii, lcg_next};
 use crate::filter::seedgrid::SeedGrid;
 use crate::filter::util::luminance;
 use anyhow::Result;
@@ -13,9 +13,115 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 // ─── Algorithm 2: spatial K-means ────────────────────────────────────────────
 
+/// K-means++ initialization: choose initial centers to maximize diversity.
+///
+/// Instead of random sampling, picks centers with probability proportional
+/// to D(x)² where D(x) is the distance to the nearest existing center.
+/// This gives better initial clusters and faster convergence.
+fn kmeans_plus_plus_init(
+    src: &RgbImage,
+    density: &[f32],
+    k: usize,
+    seed: u64,
+) -> Vec<[f32; 5]> {
+    let (width, height) = src.dimensions();
+    let n_pixels = (width * height) as usize;
+    if n_pixels == 0 || k == 0 {
+        return Vec::new();
+    }
+
+    let mut rng = seed;
+    let mut centers: Vec<[f32; 5]> = Vec::with_capacity(k);
+    let mut distances: Vec<f32> = vec![f32::MAX; n_pixels];
+
+    // Pick first center randomly (weighted by density)
+    let total_density: f64 = density.iter().map(|&d| d as f64).sum();
+    let first_idx = if total_density <= 0.0 {
+        (lcg_next(&mut rng) * n_pixels as f32) as usize % n_pixels
+    } else {
+        let target = lcg_next(&mut rng) as f64 * total_density;
+        let mut cumsum = 0.0f64;
+        let mut idx = 0;
+        for (i, &d) in density.iter().enumerate() {
+            cumsum += d as f64;
+            if cumsum >= target {
+                idx = i;
+                break;
+            }
+        }
+        idx
+    };
+
+    let px = (first_idx % width as usize) as f32;
+    let py = (first_idx / width as usize) as f32;
+    let p = src.get_pixel(px as u32, py as u32);
+    centers.push([px, py, p[0] as f32, p[1] as f32, p[2] as f32]);
+
+    // Update distances
+    for i in 0..n_pixels {
+        let x = (i % width as usize) as f32;
+        let y = (i / width as usize) as f32;
+        let dx = x - px;
+        let dy = y - py;
+        distances[i] = dx * dx + dy * dy;
+    }
+
+    // Pick remaining centers
+    for _ in 1..k {
+        // Compute sum of D(x)² * density(x)
+        let total: f64 = distances
+            .iter()
+            .zip(density.iter())
+            .map(|(&d, &dens)| (d as f64) * (dens as f64))
+            .sum();
+
+        if total <= 0.0 {
+            // All points have zero distance (all centers chosen), pick randomly
+            let idx = (lcg_next(&mut rng) * n_pixels as f32) as usize % n_pixels;
+            let x = (idx % width as usize) as f32;
+            let y = (idx / width as usize) as f32;
+            let p = src.get_pixel(x as u32, y as u32);
+            centers.push([x, y, p[0] as f32, p[1] as f32, p[2] as f32]);
+            continue;
+        }
+
+        // Pick next center with probability proportional to D(x)² * density(x)
+        let target = lcg_next(&mut rng) as f64 * total;
+        let mut cumsum = 0.0f64;
+        let mut next_idx = 0;
+        for (i, (&d, &dens)) in distances.iter().zip(density.iter()).enumerate() {
+            cumsum += (d as f64) * (dens as f64);
+            if cumsum >= target {
+                next_idx = i;
+                break;
+            }
+        }
+
+        let x = (next_idx % width as usize) as f32;
+        let y = (next_idx / width as usize) as f32;
+        let p = src.get_pixel(x as u32, y as u32);
+        centers.push([x, y, p[0] as f32, p[1] as f32, p[2] as f32]);
+
+        // Update distances with the new center
+        for i in 0..n_pixels {
+            let px_i = (i % width as usize) as f32;
+            let py_i = (i / width as usize) as f32;
+            let dx = px_i - x;
+            let dy = py_i - y;
+            let d = dx * dx + dy * dy;
+            if d < distances[i] {
+                distances[i] = d;
+            }
+        }
+    }
+
+    centers
+}
+
 /// Iterates Lloyd k-means and returns the final centers (x, y, r, g, b).
 ///
 /// Optimizations over the naive loop:
+/// - k-means++ initialization for better initial clusters;
 /// - normalized positions/colors precomputed (LUT) outside of the loop;
 /// - 5D distance unrolled, scalarized (no `zip` iterator);
 /// - nearest-center search via `SeedGrid` with a lower bound on the squared
@@ -41,14 +147,8 @@ where
     let k = params.num_points;
     let iters = params.iterations;
 
-    let seeds_pos = importance_sample(density, width, height, k, make_rng_seed(params));
-    let mut centers: Vec<[f32; 5]> = seeds_pos
-        .iter()
-        .map(|&(x, y)| {
-            let p = src.get_pixel(x.min(width - 1), y.min(height - 1));
-            [x as f32, y as f32, p[0] as f32, p[1] as f32, p[2] as f32]
-        })
-        .collect();
+    // Use k-means++ initialization for better results
+    let mut centers: Vec<[f32; 5]> = kmeans_plus_plus_init(src, density, k, make_rng_seed(params));
 
     let w_f = width as f32;
     let h_f = height as f32;
@@ -109,7 +209,7 @@ where
                         let fr = norm_lut[p[0] as usize];
                         let fg = norm_lut[p[1] as usize];
                         let fb = norm_lut[p[2] as usize];
-                        let best = grid.nearest_by(px as f32, py as f32, norm_x, norm_y, |i| {
+                        let best = grid.nearest_by(px as f32, py as f32, norm_x, norm_y, &positions, |i| {
                             let cn = &centers_norm[i];
                             let dx = fx - cn[0];
                             let dy = fy - cn[1];

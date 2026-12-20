@@ -2,16 +2,63 @@
 //!
 //! Four partitioning algorithms:
 //!
-//! - `Grid`     : uniform grid
-//! - `Kmeans`   : spatial k-means (x, y, r, g, b)
-//! - `Voronoi`  : Lloyd stippling weighted by the density map
-//! - `Quadtree` : recursive subdivision by contrast
+//! - `Grid`     : uniform grid — fastest, predictable, good for patterns
+//! - `Kmeans`   : spatial k-means (x, y, r, g, b) — adaptive clusters
+//! - `Voronoi`  : Lloyd stippling weighted by the density map — organic look
+//! - `Quadtree` : recursive subdivision by contrast — detail-adaptive
+//! - `Halftone` : multi-channel halftone (CMYK rosette or dominant colors)
 //!
 //! The `density_map` controls the distribution of the dots:
 //!   high density (detailed zone) → more dots, small
 //!   low density  (uniform zone)  → fewer dots, big
 //!
 //! `variance_sensitivity` tunes how strong this redistribution is.
+//!
+//! ## Choosing an algorithm
+//!
+//! | Algorithm | Best for | Speed | Quality |
+//! |-----------|----------|-------|---------|
+//! | Grid      | Patterns, geometric art | ⚡⚡⚡⚡⚡ | ★★★☆☆ |
+//! | Kmeans    | General purpose, adaptive | ⚡⚡⚡ | ★★★★☆ |
+//! | Voronoi   | Artistic, organic stippling | ⚡⚡ | ★★★★★ |
+//! | Quadtree  | Detail preservation | ⚡⚡⚡ | ★★★★☆ |
+//! | Halftone  | Print-like, CMYK simulation | ⚡⚡ | ★★★☆☆ |
+//!
+//! ## Example: artistic Voronoi stippling
+//!
+//! ```
+//! use image::RgbImage;
+//! use pointimg::filter::{apply, Algorithm, FilterParams};
+//!
+//! let src = RgbImage::from_pixel(512, 512, image::Rgb([120, 80, 60]));
+//! let params = FilterParams {
+//!     algorithm: Algorithm::Voronoi,
+//!     num_points: 2000,
+//!     iterations: 12,
+//!     variance_sensitivity: 0.8,
+//!     min_radius_ratio: 0.002,
+//!     max_radius_ratio: 0.05,
+//!     ..FilterParams::default()
+//! };
+//! let dst = apply(&src, &params).expect("filter applied");
+//! ```
+//!
+//! ## Example: halftone CMYK simulation
+//!
+//! ```
+//! use image::RgbImage;
+//! use pointimg::filter::{apply, Algorithm, FilterParams, HalftoneMode, Screening};
+//!
+//! let src = RgbImage::from_pixel(512, 512, image::Rgb([200, 100, 50]));
+//! let params = FilterParams {
+//!     algorithm: Algorithm::Halftone,
+//!     halftone: HalftoneMode::Cmyk { angles: [15.0, 75.0, 0.0, 45.0] },
+//!     screening: Screening::Am,
+//!     halftone_frequency: 60.0,
+//!     ..FilterParams::default()
+//! };
+//! let dst = apply(&src, &params).expect("filter applied");
+//! ```
 
 pub use anyhow::{Result, anyhow};
 

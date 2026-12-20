@@ -522,6 +522,14 @@ fn validate_finite(p: &FilterParams) -> Result<()> {
     ] {
         check(name, value)?;
     }
+    // Ellipse options go into trigonometry and into the SVG `rotate()`:
+    // `validate_shapes` only range-checks the aspect, and every comparison
+    // with NaN is false, so a NaN angle reached the renderer and silently
+    // produced an empty image (or a `rotate(NaN)` in the SVG).
+    if let DotShape::Ellipse { aspect, angle_deg } = p.dot_shape {
+        check("ellipse_aspect", aspect)?;
+        check("ellipse_angle_deg", angle_deg)?;
+    }
     // Screen angles go straight into trigonometric functions: a NaN would
     // produce dots with NaN coordinates (lost channels in raster, SVG error).
     match &p.halftone {

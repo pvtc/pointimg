@@ -15,6 +15,12 @@ fn write_image(path: &Path, color: [u8; 3]) {
         .expect("écriture de l'image de test");
 }
 
+fn write_rgba_image(path: &Path, color: [u8; 4]) {
+    image::RgbaImage::from_pixel(32, 24, image::Rgba(color))
+        .save(path)
+        .expect("écriture de l'image RGBA de test");
+}
+
 fn command() -> Command {
     Command::cargo_bin("pointimg").expect("binaire pointimg")
 }
@@ -122,6 +128,44 @@ fn renders_one_image_with_the_requested_dimensions() {
 
     let rendered = image::open(&output).expect("sortie lisible");
     assert_eq!(rendered.dimensions(), (32, 24));
+}
+
+#[test]
+fn preview_composites_transparency_like_the_full_pipeline() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.png");
+    let output = dir.path().join("preview.png");
+    // Fully transparent red: the only visible color is the white background
+    // once alpha is honored. Downscaling the RGBA image before compositing
+    // used to drop the alpha and render the hidden red.
+    write_rgba_image(&input, [255, 0, 0, 0]);
+
+    command()
+        .args([
+            "--input",
+            input.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+            "--algorithm",
+            "grid",
+            "--cols",
+            "4",
+            "--bg",
+            "white",
+            "--preview",
+            "8x6",
+        ])
+        .assert()
+        .success();
+
+    let rendered = image::open(&output).expect("sortie lisible").to_rgb8();
+    assert_eq!(rendered.dimensions(), (8, 6));
+    for pixel in rendered.pixels() {
+        assert!(
+            pixel[0] > 200 && pixel[1] > 200 && pixel[2] > 200,
+            "le fond demandé doit composer l'alpha avant l'aperçu, pixel {pixel:?}"
+        );
+    }
 }
 
 #[test]

@@ -1,96 +1,97 @@
-// ─── Spatial grid for nearest-seed ───────────────────────────────────────────
+// ─── Spatial index for nearest-seed ─────────────────────────────────────────
+//
+// Uses a kd-tree for O(log n) nearest-neighbor queries, replacing the
+// previous grid-based spiral search which degraded to O(√n) on dense scenes.
 
+/// A 2D kd-tree for nearest-neighbor search.
 pub(crate) struct SeedGrid {
-    cells: Vec<Vec<usize>>,
-    cols: usize,
-    rows: usize,
-    cell_w: f32,
-    cell_h: f32,
+    /// Nodes stored in a flat array. Each node has:
+    /// - `point_idx`: index into the seeds slice
+    /// - `left`, `right`: child indices (or `NONE`)
+    /// - `axis`: 0 for x-split, 1 for y-split
+    nodes: Vec<Node>,
+    root: usize,
+}
+
+const NONE: usize = usize::MAX;
+
+#[derive(Clone, Copy)]
+struct Node {
+    point_idx: usize,
+    left: usize,
+    right: usize,
+    axis: u8, // 0 = x, 1 = y
 }
 
 impl SeedGrid {
-    pub(crate) fn new(seeds: &[(f32, f32)], img_w: u32, img_h: u32) -> Self {
-        let k = seeds.len().max(1);
-        let area = (img_w * img_h) as f32;
-        let cell_area = area / k as f32 * 4.0;
-        let cell_size = cell_area.sqrt().max(1.0);
-
-        let cols = ((img_w as f32 / cell_size).ceil() as usize).max(1);
-        let rows = ((img_h as f32 / cell_size).ceil() as usize).max(1);
-        let cell_w = img_w as f32 / cols as f32;
-        let cell_h = img_h as f32 / rows as f32;
-
-        let mut cells = vec![Vec::new(); cols * rows];
-        for (i, &(sx, sy)) in seeds.iter().enumerate() {
-            let cx = ((sx / cell_w) as usize).min(cols - 1);
-            let cy = ((sy / cell_h) as usize).min(rows - 1);
-            cells[cy * cols + cx].push(i);
+    pub(crate) fn new(seeds: &[(f32, f32)], _img_w: u32, _img_h: u32) -> Self {
+        let k = seeds.len();
+        if k == 0 {
+            // Return a dummy tree with one node pointing to index 0.
+            // Callers are expected to handle empty seeds gracefully.
+            return SeedGrid {
+                nodes: vec![Node {
+                    point_idx: 0,
+                    left: NONE,
+                    right: NONE,
+                    axis: 0,
+                }],
+                root: 0,
+            };
         }
-        SeedGrid {
-            cells,
-            cols,
-            rows,
-            cell_w,
-            cell_h,
-        }
+
+        let mut indices: Vec<usize> = (0..k).collect();
+        let mut nodes = Vec::with_capacity(k);
+        let root = build_kd_tree(seeds, &mut indices, 0, &mut nodes);
+        SeedGrid { nodes, root }
     }
 
     /// Returns the index of the seed closest to (fx, fy).
-    ///
-    /// Uses the squared minimum possible distance for early stopping.
-    /// compared to best_dist, which is also a squared distance.
     pub(crate) fn nearest(&self, fx: f32, fy: f32, seeds: &[(f32, f32)]) -> usize {
-        let cx = ((fx / self.cell_w) as i64).clamp(0, self.cols as i64 - 1);
-        let cy = ((fy / self.cell_h) as i64).clamp(0, self.rows as i64 - 1);
-
-        let mut best_idx = 0usize;
-        let mut best_dist = f32::MAX; // SQUARED distance
-
-        let mut radius = 0i64;
-        loop {
-            // Compute the minimum possible distance from the query point to the ring.
-            // The closest point in ring `radius` is at least `(radius-1)` cells away
-            // from the query cell center, but we need the distance from the query point
-            // to the nearest edge of cells in the ring.
-            let min_possible_sq = if radius <= 1 {
-                0.0f32
-            } else {
-                // Distance from query point to the nearest cell border at ring `radius`
-                let dx = (radius as f32 - 1.0) * self.cell_w;
-                let dy = (radius as f32 - 1.0) * self.cell_h;
-                // The minimum distance is the smaller axis distance squared
-                // (a point in a corner ring cell could be close on one axis)
-                dx.min(dy).powi(2)
-            };
-            if min_possible_sq > best_dist && radius > 0 {
-                break;
-            }
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    if radius > 0 && dx.abs() < radius && dy.abs() < radius {
-                        continue;
-                    }
-                    let nx = cx + dx;
-                    let ny = cy + dy;
-                    if nx < 0 || ny < 0 || nx >= self.cols as i64 || ny >= self.rows as i64 {
-                        continue;
-                    }
-                    for &si in &self.cells[ny as usize * self.cols + nx as usize] {
-                        let (sx, sy) = seeds[si];
-                        let d = (fx - sx).powi(2) + (fy - sy).powi(2);
-                        if d < best_dist {
-                            best_dist = d;
-                            best_idx = si;
-                        }
-                    }
-                }
-            }
-            radius += 1;
-            if radius > (self.cols.max(self.rows) as i64) {
-                break;
-            }
+        if seeds.is_empty() {
+            return 0;
         }
+        let mut best_idx = self.nodes[self.root].point_idx;
+        let mut best_dist = f32::MAX;
+        self.search_nearest(self.root, fx, fy, seeds, &mut best_idx, &mut best_dist);
         best_idx
+    }
+
+    fn search_nearest(
+        &self,
+        node_idx: usize,
+        fx: f32,
+        fy: f32,
+        seeds: &[(f32, f32)],
+        best_idx: &mut usize,
+        best_dist: &mut f32,
+    ) {
+        if node_idx == NONE {
+            return;
+        }
+        let node = &self.nodes[node_idx];
+        let (sx, sy) = seeds[node.point_idx];
+        let d = (fx - sx).powi(2) + (fy - sy).powi(2);
+        if d < *best_dist || (d == *best_dist && node.point_idx < *best_idx) {
+            *best_dist = d;
+            *best_idx = node.point_idx;
+        }
+
+        // Determine which side of the splitting plane the query point is on.
+        let (diff, first, second) = if node.axis == 0 {
+            (fx - sx, node.left, node.right)
+        } else {
+            (fy - sy, node.left, node.right)
+        };
+
+        // Search the side containing the query point first.
+        let (near, far) = if diff < 0.0 { (first, second) } else { (second, first) };
+        self.search_nearest(near, fx, fy, seeds, best_idx, best_dist);
+
+        // Search the other side only if the splitting plane is close enough.
+        if diff * diff < *best_dist {
+            self.search_nearest(far, fx, fy, seeds, best_idx, best_dist);
+        }
     }
 
     /// Seed minimizing `dist(i)`, with early stopping based on a lower bound
@@ -103,57 +104,191 @@ impl SeedGrid {
     ///
     /// Ties on equal distances are broken by the smallest index, the same
     /// "first minimum" semantics as `Iterator::min_by`.
-    pub(crate) fn nearest_by<F>(&self, fx: f32, fy: f32, norm_x: f32, norm_y: f32, dist: F) -> usize
+    pub(crate) fn nearest_by<F>(
+        &self,
+        fx: f32,
+        fy: f32,
+        norm_x: f32,
+        norm_y: f32,
+        seeds: &[(f32, f32)],
+        dist: F,
+    ) -> usize
     where
         F: Fn(usize) -> f32,
     {
-        // ULP deflation: the bound must stay <= the true normalized distance,
-        // despite the rounding of the unit conversion.
-        let cell_bw = self.cell_w * norm_x * (1.0 - f32::EPSILON);
-        let cell_bh = self.cell_h * norm_y * (1.0 - f32::EPSILON);
-        let cx = ((fx / self.cell_w) as i64).clamp(0, self.cols as i64 - 1);
-        let cy = ((fy / self.cell_h) as i64).clamp(0, self.rows as i64 - 1);
-
-        let mut best_idx = 0usize;
-        let mut best_dist = f32::MAX;
-
-        let mut radius = 0i64;
-        loop {
-            // Lower bound of the squared spatial distance to the ring
-            // `radius`, in the normalized units of `dist`.
-            let min_possible_sq = if radius <= 1 {
-                0.0f32
-            } else {
-                let r = radius as f32 - 1.0;
-                (r * cell_bw).min(r * cell_bh).powi(2)
-            };
-            if min_possible_sq > best_dist && radius > 0 {
-                break;
-            }
-            for dy in -radius..=radius {
-                for dx in -radius..=radius {
-                    if radius > 0 && dx.abs() < radius && dy.abs() < radius {
-                        continue;
-                    }
-                    let nx = cx + dx;
-                    let ny = cy + dy;
-                    if nx < 0 || ny < 0 || nx >= self.cols as i64 || ny >= self.rows as i64 {
-                        continue;
-                    }
-                    for &si in &self.cells[ny as usize * self.cols + nx as usize] {
-                        let d = dist(si);
-                        if d < best_dist || (d == best_dist && si < best_idx) {
-                            best_dist = d;
-                            best_idx = si;
-                        }
-                    }
-                }
-            }
-            radius += 1;
-            if radius > (self.cols.max(self.rows) as i64) {
-                break;
-            }
+        if seeds.is_empty() {
+            return 0;
         }
+        let mut best_idx = self.nodes[self.root].point_idx;
+        let mut best_dist = f32::MAX;
+        self.search_nearest_by(
+            self.root,
+            fx,
+            fy,
+            norm_x,
+            norm_y,
+            seeds,
+            &dist,
+            &mut best_idx,
+            &mut best_dist,
+        );
         best_idx
+    }
+
+    fn search_nearest_by<F>(
+        &self,
+        node_idx: usize,
+        fx: f32,
+        fy: f32,
+        norm_x: f32,
+        norm_y: f32,
+        seeds: &[(f32, f32)],
+        dist: &F,
+        best_idx: &mut usize,
+        best_dist: &mut f32,
+    ) where
+        F: Fn(usize) -> f32,
+    {
+        if node_idx == NONE {
+            return;
+        }
+        let node = &self.nodes[node_idx];
+        let (sx, sy) = seeds[node.point_idx];
+        let d = dist(node.point_idx);
+        if d < *best_dist || (d == *best_dist && node.point_idx < *best_idx) {
+            *best_dist = d;
+            *best_idx = node.point_idx;
+        }
+
+        // Determine which side of the splitting plane the query point is on.
+        // Scale the query and node positions by norm_x/norm_y to match
+        // the units of the dist callback.
+        let (diff, first, second) = if node.axis == 0 {
+            ((fx - sx) * norm_x, node.left, node.right)
+        } else {
+            ((fy - sy) * norm_y, node.left, node.right)
+        };
+
+        // Search the side containing the query point first.
+        let (near, far) = if diff < 0.0 { (first, second) } else { (second, first) };
+        self.search_nearest_by(near, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist);
+
+        // Search the other side only if the splitting plane is close enough.
+        // The squared normalized distance along the split axis must be
+        // compared to the best full distance found so far.
+        if diff * diff < *best_dist {
+            self.search_nearest_by(far, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist);
+        }
+    }
+}
+
+/// Build a kd-tree from a list of point indices.
+/// Returns the index of the root node in the `nodes` array.
+fn build_kd_tree(
+    seeds: &[(f32, f32)],
+    indices: &mut [usize],
+    depth: usize,
+    nodes: &mut Vec<Node>,
+) -> usize {
+    if indices.is_empty() {
+        return NONE;
+    }
+
+    let axis = depth % 2; // Alternate between x and y
+
+    // Sort indices by the current axis
+    indices.sort_by(|&a, &b| {
+        let pa = seeds[a];
+        let pb = seeds[b];
+        if axis == 0 {
+            pa.0.partial_cmp(&pb.0).unwrap()
+        } else {
+            pa.1.partial_cmp(&pb.1).unwrap()
+        }
+    });
+
+    let mid = indices.len() / 2;
+    let point_idx = indices[mid];
+
+    // Reserve space for this node
+    let node_idx = nodes.len();
+    nodes.push(Node {
+        point_idx,
+        left: NONE,
+        right: NONE,
+        axis: axis as u8,
+    });
+
+    // Recursively build left and right subtrees.
+    // Exclude the median element from both sides.
+    if mid > 0 {
+        let left = build_kd_tree(seeds, &mut indices[..mid], depth + 1, nodes);
+        nodes[node_idx].left = left;
+    }
+    if mid + 1 < indices.len() {
+        let right = build_kd_tree(seeds, &mut indices[mid + 1..], depth + 1, nodes);
+        nodes[node_idx].right = right;
+    }
+
+    node_idx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_kd_tree_basic() {
+        let seeds = vec![
+            (0.0, 0.0),
+            (10.0, 10.0),
+            (5.0, 5.0),
+            (2.0, 8.0),
+            (8.0, 2.0),
+        ];
+        let grid = SeedGrid::new(&seeds, 100, 100);
+
+        // Query near (0,0) should return index 0
+        assert_eq!(grid.nearest(1.0, 1.0, &seeds), 0);
+        // Query near (10,10) should return index 1
+        assert_eq!(grid.nearest(9.0, 9.0, &seeds), 1);
+        // Query near (5,5) should return index 2
+        assert_eq!(grid.nearest(5.1, 5.1, &seeds), 2);
+    }
+
+    #[test]
+    fn test_kd_tree_empty() {
+        let seeds: Vec<(f32, f32)> = vec![];
+        let grid = SeedGrid::new(&seeds, 100, 100);
+        assert_eq!(grid.nearest(5.0, 5.0, &seeds), 0);
+    }
+
+    #[test]
+    fn test_kd_tree_single() {
+        let seeds = vec![(5.0, 5.0)];
+        let grid = SeedGrid::new(&seeds, 100, 100);
+        assert_eq!(grid.nearest(0.0, 0.0, &seeds), 0);
+        assert_eq!(grid.nearest(10.0, 10.0, &seeds), 0);
+    }
+
+    #[test]
+    fn test_kd_tree_tie_breaking() {
+        // Two points equidistant from query - should return smaller index
+        let seeds = vec![(0.0, 2.0), (0.0, -2.0)];
+        let grid = SeedGrid::new(&seeds, 100, 100);
+        // Query at (0,0): both are distance 4.0, should return index 0
+        assert_eq!(grid.nearest(0.0, 0.0, &seeds), 0);
+    }
+
+    #[test]
+    fn test_kd_tree_nearest_by() {
+        let seeds = vec![(0.0, 0.0), (10.0, 10.0), (5.0, 5.0)];
+        let grid = SeedGrid::new(&seeds, 100, 100);
+        // dist callback that returns squared spatial distance
+        let result = grid.nearest_by(1.0, 1.0, 1.0, 1.0, &seeds, |i| {
+            let (sx, sy) = seeds[i];
+            (1.0 - sx).powi(2) + (1.0 - sy).powi(2)
+        });
+        assert_eq!(result, 0);
     }
 }

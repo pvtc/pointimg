@@ -164,6 +164,119 @@ fn bench_svg(c: &mut Criterion) {
     });
 }
 
+// ─── Additional benchmarks ───────────────────────────────────────────────────
+
+/// Large 1024×1024 image for stress-testing performance.
+fn large_bench_image() -> RgbImage {
+    let (w, h) = (1024u32, 1024u32);
+    RgbImage::from_fn(w, h, |x, y| {
+        let dx = (x / 64) % 4;
+        let dy = (y / 64) % 4;
+        match (dx + dy) % 4 {
+            0 => image::Rgb([255, 100, 50]),
+            1 => image::Rgb([50, 255, 100]),
+            2 => image::Rgb([100, 50, 255]),
+            _ => image::Rgb([
+                (x as u8).wrapping_mul(3),
+                (y as u8).wrapping_mul(5),
+                128,
+            ]),
+        }
+    })
+}
+
+/// Uniform image (single color) - minimal density variation.
+fn uniform_bench_image() -> RgbImage {
+    RgbImage::from_pixel(400, 400, image::Rgb([128, 128, 128]))
+}
+
+/// Noisy image - maximum density variation.
+fn noisy_bench_image() -> RgbImage {
+    let (w, h) = (400u32, 400u32);
+    let mut rng: u64 = 0x12345678;
+    RgbImage::from_fn(w, h, |_, _| {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let r = (rng >> 32) as u8;
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let g = (rng >> 32) as u8;
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        let b = (rng >> 32) as u8;
+        image::Rgb([r, g, b])
+    })
+}
+
+fn bench_large_image(c: &mut Criterion) {
+    let img = large_bench_image();
+    let mut group = c.benchmark_group("large_image_1024");
+    group.throughput(criterion::Throughput::Elements(
+        (img.width() * img.height()) as u64,
+    ));
+    group.sample_size(10);
+    
+    for algo in [Algorithm::Grid, Algorithm::Kmeans, Algorithm::Voronoi] {
+        let params = FilterParams {
+            algorithm: algo,
+            num_points: 2000,
+            cols: 100,
+            iterations: 5,
+            rng_seed: Some(99),
+            ..FilterParams::default()
+        };
+        group.bench_function(format!("{algo:?}"), |b| {
+            b.iter(|| {
+                filter::apply(black_box(&img), black_box(&params)).unwrap();
+            });
+        });
+    }
+    group.finish();
+}
+
+fn bench_image_types(c: &mut Criterion) {
+    let mut group = c.benchmark_group("image_types");
+    
+    // Uniform image
+    let uniform = uniform_bench_image();
+    let params = default_for(Algorithm::Voronoi);
+    group.bench_function("uniform_voronoi", |b| {
+        b.iter(|| filter::apply(black_box(&uniform), black_box(&params)).unwrap());
+    });
+    
+    // Noisy image
+    let noisy = noisy_bench_image();
+    group.bench_function("noisy_voronoi", |b| {
+        b.iter(|| filter::apply(black_box(&noisy), black_box(&params)).unwrap());
+    });
+    
+    // Density map on different image types
+    group.bench_function("density_uniform", |b| {
+        b.iter(|| filter::compute_density_image(black_box(&uniform), 0.7));
+    });
+    group.bench_function("density_noisy", |b| {
+        b.iter(|| filter::compute_density_image(black_box(&noisy), 0.7));
+    });
+    
+    group.finish();
+}
+
+fn bench_kmeans_iterations(c: &mut Criterion) {
+    let img = bench_image();
+    let mut group = c.benchmark_group("kmeans_iterations");
+    
+    for iters in [1, 3, 5, 10] {
+        let params = FilterParams {
+            algorithm: Algorithm::Kmeans,
+            num_points: 500,
+            iterations: iters,
+            rng_seed: Some(99),
+            ..FilterParams::default()
+        };
+        group.bench_function(format!("iters_{iters}"), |b| {
+            b.iter(|| filter::apply(black_box(&img), black_box(&params)).unwrap());
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_apply,
@@ -171,6 +284,9 @@ criterion_group!(
     bench_rgba_palette_dither,
     bench_density_map,
     bench_memory_estimate,
-    bench_svg
+    bench_svg,
+    bench_large_image,
+    bench_image_types,
+    bench_kmeans_iterations
 );
 criterion_main!(benches);

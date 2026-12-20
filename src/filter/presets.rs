@@ -9,8 +9,10 @@
 use super::dither::Dithering;
 use super::halftone::{HalftoneMode, Screening};
 use super::params::{Algorithm, DotShape, FilterParams};
+use std::sync::OnceLock;
 
 /// A built-in preset: a displayable name and the corresponding settings.
+#[derive(Clone)]
 pub struct BuiltinPreset {
     /// Displayed name (in French, like the interface labels).
     pub name: &'static str,
@@ -30,6 +32,9 @@ fn preset(name: &'static str, description: &'static str, params: FilterParams) -
 
 /// List of the built-in presets, in display order.
 ///
+/// The result is cached after the first call to avoid recomputing
+/// the presets (including gettext lookups) on every invocation.
+///
 /// ```
 /// use pointimg::filter::{builtin_presets, validate_params};
 ///
@@ -40,6 +45,11 @@ fn preset(name: &'static str, description: &'static str, params: FilterParams) -
 /// assert!(!builtin_presets().is_empty());
 /// ```
 pub fn builtin_presets() -> Vec<BuiltinPreset> {
+    static CACHE: OnceLock<Vec<BuiltinPreset>> = OnceLock::new();
+    CACHE.get_or_init(compute_builtin_presets).clone()
+}
+
+fn compute_builtin_presets() -> Vec<BuiltinPreset> {
     vec![
         preset(
             crate::frontend::gettext("Pointillisme classique"),

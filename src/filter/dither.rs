@@ -424,50 +424,65 @@ fn floyd_steinberg_with_cancel(
         return Ok(());
     }
     let (w, h) = dst.dimensions();
-    // Work on a mutable f32 buffer to propagate the error without loss.
-    let mut buf: Vec<[f32; 3]> = Vec::with_capacity((w * h) as usize);
-    for y in 0..h {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
-        }
-        for x in 0..w {
-            let p = dst.get_pixel(x, y);
-            buf.push([p[0] as f32, p[1] as f32, p[2] as f32]);
-        }
-    }
-    let idx = |x: u32, y: u32| -> usize { (y as usize) * w as usize + x as usize };
     let palette_f = palette_f32(palette);
+    let width = w as usize;
+    // Two rows of error-carrying pixels are enough: the current row and the
+    // next one. The historical version materialized the whole image as f32
+    // (12 bytes/pixel, ~100 MB at the 8.4 Mpx limit) before scanning it; this
+    // keeps the same additions in the same order, so the output is unchanged.
+    let mut current = vec![[0f32; 3]; width];
+    let mut next = vec![[0f32; 3]; width];
 
     for y in 0..h {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
+        // Load the row before modifying it: in the full-buffer version the
+        // whole image was copied up front, and a row is only written by its
+        // own scan.
         for x in 0..w {
-            let cur = &mut buf[idx(x, y)];
-            let old = *cur;
+            let p = dst.get_pixel(x, y);
+            let slot = &mut current[x as usize];
+            slot[0] += p[0] as f32;
+            slot[1] += p[1] as f32;
+            slot[2] += p[2] as f32;
+        }
+        for x in 0..w {
+            let xi = x as usize;
+            let old = current[xi];
             let q = nearest(palette, &palette_f, &old);
             // Write the quantized pixel into dst immediately.
             dst.put_pixel(x, y, Rgb(q));
-            // Error as a float.
             let err = [
                 old[0] - q[0] as f32,
                 old[1] - q[1] as f32,
                 old[2] - q[2] as f32,
             ];
-            // Floyd-Steinberg propagation.
-            let mut distribute = |nx: i32, ny: i32, weight: f32| {
-                if nx >= 0 && (nx as u32) < w && ny >= 0 && (ny as u32) < h {
-                    let n = &mut buf[idx(nx as u32, ny as u32)];
-                    n[0] += err[0] * weight;
-                    n[1] += err[1] * weight;
-                    n[2] += err[2] * weight;
+            // Floyd-Steinberg propagation, with the same neighbor order and
+            // the same f32 additions as the full-buffer version.
+            if xi + 1 < width {
+                for c in 0..3 {
+                    current[xi + 1][c] += err[c] * (7.0 / 16.0);
                 }
-            };
-            distribute(x as i32 + 1, y as i32, 7.0 / 16.0);
-            distribute(x as i32 - 1, y as i32 + 1, 3.0 / 16.0);
-            distribute(x as i32, y as i32 + 1, 5.0 / 16.0);
-            distribute(x as i32 + 1, y as i32 + 1, 1.0 / 16.0);
+            }
+            if y + 1 < h {
+                if xi > 0 {
+                    for c in 0..3 {
+                        next[xi - 1][c] += err[c] * (3.0 / 16.0);
+                    }
+                }
+                for c in 0..3 {
+                    next[xi][c] += err[c] * (5.0 / 16.0);
+                }
+                if xi + 1 < width {
+                    for c in 0..3 {
+                        next[xi + 1][c] += err[c] * (1.0 / 16.0);
+                    }
+                }
+            }
         }
+        std::mem::swap(&mut current, &mut next);
+        next.fill([0.0; 3]);
     }
     Ok(())
 }
@@ -778,6 +793,65 @@ mod tests {
         let mut img = solid(10, 7, [128, 128, 128]);
         floyd_steinberg(&mut img, &[[0, 0, 0], [255, 255, 255]]);
         assert_eq!(img.dimensions(), (10, 7));
+    }
+
+    /// Historical full-image-buffer Floyd-Steinberg, kept as the reference of
+    /// the two-row streaming implementation.
+    fn floyd_steinberg_full_buffer_reference(dst: &mut RgbImage, palette: &[[u8; 3]]) {
+        let (w, h) = dst.dimensions();
+        let mut buf: Vec<[f32; 3]> = Vec::with_capacity((w * h) as usize);
+        for p in dst.pixels() {
+            buf.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+        }
+        let idx = |x: u32, y: u32| (y as usize) * w as usize + x as usize;
+        let palette_f = palette_f32(palette);
+        for y in 0..h {
+            for x in 0..w {
+                let cur = &mut buf[idx(x, y)];
+                let old = *cur;
+                let q = nearest(palette, &palette_f, &old);
+                dst.put_pixel(x, y, Rgb(q));
+                let err = [
+                    old[0] - q[0] as f32,
+                    old[1] - q[1] as f32,
+                    old[2] - q[2] as f32,
+                ];
+                let mut distribute = |nx: i32, ny: i32, weight: f32| {
+                    if nx >= 0 && (nx as u32) < w && ny >= 0 && (ny as u32) < h {
+                        let n = &mut buf[idx(nx as u32, ny as u32)];
+                        n[0] += err[0] * weight;
+                        n[1] += err[1] * weight;
+                        n[2] += err[2] * weight;
+                    }
+                };
+                distribute(x as i32 + 1, y as i32, 7.0 / 16.0);
+                distribute(x as i32 - 1, y as i32 + 1, 3.0 / 16.0);
+                distribute(x as i32, y as i32 + 1, 5.0 / 16.0);
+                distribute(x as i32 + 1, y as i32 + 1, 1.0 / 16.0);
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_floyd_steinberg_is_bit_identical_to_the_full_buffer_one() {
+        // Irregular pixels so neighboring errors overlap in the same pixels.
+        let source = RgbImage::from_fn(37, 23, |x, y| {
+            Rgb([(x * 7 + y) as u8, (y * 11 + x) as u8, ((x ^ y) * 5) as u8])
+        });
+        let palette: Vec<[u8; 3]> = (0..6)
+            .map(|i| [(i * 51) as u8, (255 - i * 37) as u8, (i * 29) as u8])
+            .collect();
+
+        let mut streaming = source.clone();
+        floyd_steinberg(&mut streaming, &palette);
+        let mut reference = source;
+        floyd_steinberg_full_buffer_reference(&mut reference, &palette);
+
+        assert_eq!(
+            streaming.as_raw(),
+            reference.as_raw(),
+            "la version en deux lignes doit rester identique bit à bit"
+        );
     }
 }
 
