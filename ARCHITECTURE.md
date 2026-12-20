@@ -580,9 +580,11 @@ Fast, useful as a reference.
 variant `nearest_by` makes the per-pixel candidate count ≪ k, and the
 fixed-point early stop skips redundant iterations.
 
-1. **Initialization:** `k` seeds via `importance_sample` (biased towards detailed zones).
-   Seeds are placed with a random **sub-pixel jitter** of ±0.5 pixel
-   to avoid clustering on pixel centers.
+1. **Initialization:** `k` seeds via **k-means++** — the first center is chosen
+   randomly (weighted by density), then each subsequent center is chosen with
+   probability proportional to D(x)² × density(x), where D(x) is the distance
+   to the nearest existing center. This gives better initial clusters and
+   faster convergence than pure random sampling.
 2. Represent each pixel as a normalized 5D vector `[x/W, y/H, r/255, g/255, b/255]`.
    The normalized positions/colors are precomputed once (LUTs) instead of
    being re-divided per pixel per iteration.
@@ -671,50 +673,42 @@ dense small dots.
 
 ---
 
-## 8. Spatial Acceleration (`SeedGrid`)
+## 8. Spatial Acceleration (`SeedGrid` / kd-tree)
 
 **Problem solved:** naive nearest seed search is O(k) per pixel.
 With 1500 seeds and an 800×600 image, that's 720 000 × 1500 = **1.08 billion**
 comparisons per Lloyd iteration.
 
-**Principle:** 2D hash grid. Each cell contains the list of seeds that fall in it.
-The search is done only in neighboring cells.
+**Principle (kd-tree):** a 2D kd-tree partitions the seed space by alternating
+x/y splits at the median. Nearest-neighbor queries descend the tree, visiting
+only branches whose splitting plane is within the current best distance.
 
-**Construction:**
-```
-cell_area = (W × H / k) × 4         ≈ 4 seeds per cell
-cell_size = sqrt(cell_area)
-cols = ceil(W / cell_size)
-rows = ceil(H / cell_size)
-```
-Each seed is inserted into the cell corresponding to its coordinates.
+**Construction:** seeds are sorted by the split axis at each level, the median
+becomes a node, and left/right subtrees are built recursively. Build time is
+O(k log k).
 
-**Query nearest(`fx, fy`):**
+**Query `nearest(fx, fy)`:**
 
-Concentric ring expansion around the cell of `(fx, fy)`:
 ```
-for radius = 0, 1, 2, ... :
-    if min_possible_distance(radius)² > best_dist_so_far → stop
-    examine only the ring border (not the already-processed interior)
-    for each seed in border cells:
-        calculate Euclidean distance, update best
+search(node):
+    if node is null → return
+    update best with node's seed distance
+    determine which side of the split plane the query is on
+    search near side first
+    if split_plane_distance² < best_dist → search far side
 ```
 
-The minimum possible distance accounts for the point's position
-within its cell: `min_possible = (radius - 1) × cell_size`, clamped to 0
-for `radius ≤ 1` (adjacent cells can always contain a seed closer
-than the current best).
+**Effective complexity:** O(log k) per query, O(W×H × log k) per iteration.
 
-Early stopping (`min_possible² > best`) means that on average,
-only cells in the 3×3 neighborhood are examined (~4–8 seeds instead of k).
-
-**Effective complexity:** O(pixels × seeds_per_cell) ≈ O(W×H) per iteration.
-
-**`nearest_by` (K-means variant):** a generalized ring search that takes a
-distance closure over the seed indices, plus two scale factors that convert
-grid pixels into the distance's spatial units (e.g. normalized K-means
-coordinates). Ties resolve to the smallest seed index, matching
+**`nearest_by` (K-means variant):** same kd-tree traversal but with a
+distance closure over seed indices, plus `norm_x`/`norm_y` scale factors
+that convert grid pixels into the distance's spatial units (e.g. normalized
+K-means coordinates). Ties resolve to the smallest seed index, matching
 `Iterator::min_by` semantics — bit-identical to the naive full scan.
+
+> **Note:** the previous implementation used a 2D hash grid with concentric
+> ring search (O(√k) average). It was replaced by the kd-tree for better
+> worst-case guarantees on dense seed distributions.
 
 ---
 

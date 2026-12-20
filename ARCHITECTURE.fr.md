@@ -411,9 +411,12 @@ Rapide, utile comme référence.
 `nearest_by` de `SeedGrid` rend le nombre de candidats par pixel ≪ k, et
 l'arrêt anticipé au point fixe saute les itérations redondantes.
 
-1. **Initialisation :** `k` graines par `importance_sample` (biaisé vers les zones détaillées).
-   Les graines sont placées avec un **jitter sub-pixel** aléatoire de ±0.5 pixel
-   pour éviter le clustering sur les centres des pixels.
+1. **Initialisation :** `k` graines par **k-means++** — le premier centre est
+   choisi aléatoirement (pondéré par la densité), puis chaque centre suivant
+   est choisi avec une probabilité proportionnelle à D(x)² × densité(x), où
+   D(x) est la distance au centre existant le plus proche. Cela donne de
+   meilleurs clusters initiaux et une convergence plus rapide que
+   l'échantillonnage purement aléatoire.
 2. Représenter chaque pixel comme un vecteur 5D normalisé `[x/W, y/H, r/255, g/255, b/255]`.
    Les positions/couleurs normalisées sont précalculées une fois (LUTs) au
    lieu d'être re-divisées par pixel à chaque itération.
@@ -504,50 +507,45 @@ petits points denses.
 
 ---
 
-## 8. Accélération spatiale (`SeedGrid`)
+## 8. Accélération spatiale (`SeedGrid` / kd-tree)
 
 **Problème résolu :** la recherche naïve du seed le plus proche est O(k) par pixel.
 Avec 1500 seeds et une image 800×600, c'est 720 000 × 1500 = **1.08 milliard** de comparaisons
 par itération Lloyd.
 
-**Principe :** grille de hachage 2D. Chaque cellule contient la liste des seeds qui y tombent.
-La recherche se fait uniquement dans les cellules voisines.
+**Principe (kd-tree) :** un kd-tree 2D partitionne l'espace des seeds par divisions
+alternées x/y à la médiane. Les requêtes du plus proche voisin descendent l'arbre,
+e ne visitant que les branches dont le plan de division est dans la distance
+meilleure actuelle.
 
-**Construction :**
-```
-cell_area = (W × H / k) × 4         ≈ 4 seeds par cellule
-cell_size = sqrt(cell_area)
-cols = ceil(W / cell_size)
-rows = ceil(H / cell_size)
-```
-Chaque seed est inséré dans la cellule correspondant à ses coordonnées.
+**Construction :** les seeds sont triés par axe de division à chaque niveau, la
+médiane devient un nœud, et les sous-arbres gauche/droit sont construits
+récursivement. Temps de construction : O(k log k).
 
-**Requête nearest(`fx, fy`) :**
+**Requête `nearest(fx, fy)` :**
 
-Expansion en anneaux concentriques autour de la cellule de `(fx, fy)` :
 ```
-pour radius = 0, 1, 2, ... :
-    si distance_minimale_possible(radius)² > best_dist_so_far → stop
-    examiner uniquement le bord de l'anneau (pas l'intérieur déjà traité)
-    pour chaque seed dans les cellules du bord :
-        calculer distance euclidienne, mettre à jour best
+recherche(nœud):
+    si nœud est null → retourner
+    mettre à jour best avec la distance du seed du nœud
+    déterminer quel côté du plan de division la requête est
+    rechercher le côté proche en premier
+    si distance_au_plan_de_division² < best_dist → rechercher le côté lointain
 ```
 
-La distance minimale possible est calculée en tenant compte de la position du point
-à l'intérieur de sa cellule : `min_possible = (radius - 1) × cell_size`, clampé à 0
-pour `radius ≤ 1` (les cellules adjacentes peuvent toujours contenir un seed plus
-proche que le meilleur actuel).
+**Complexité effective :** O(log k) par requête, O(W×H × log k) par itération.
 
-L'arrêt anticipé (`min_possible² > best`) fait que dans le cas moyen,
-seules les cellules du voisinage 3×3 sont examinées (~4–8 seeds au lieu de k).
+**`nearest_by` (variante K-means) :** même traversée du kd-tree mais avec une
+closure de distance sur les indices des seeds, plus les facteurs d'échelle
+`norm_x`/`norm_y` qui convertissent les pixels de la grille en unités spatiales
+de la distance (ex. coords K-means normalisées). Les égalités sont départagées
+par le plus petit index, comme `Iterator::min_by` — bit-à-bit identique au
+balayage naïf.
 
-**Complexité effective :** O(pixels × seeds_per_cell) ≈ O(W×H) par itération.
-
-**`nearest_by` (variante K-means) :** recherche par anneaux généralisée qui
-prend une closure de distance sur les indices des seeds, plus deux facteurs
-convertissant les pixels de la grille en unités spatiales de la distance
-(ex. coords K-means normalisées). Les égalités sont départagées par le plus
-petit index, comme `Iterator::min_by` — bit-à-bit identique au balayage naïf.
+> **Note :** l'implémentation précédente utilisait une grille de hachage 2D avec
+> recherche en anneaux concentriques (O(√k) en moyenne). Elle a été remplacée
+> par le kd-tree pour de meilleures garanties dans le pire cas sur les
+> distributions denses de seeds.
 
 ---
 
