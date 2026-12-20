@@ -291,6 +291,45 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **Types MIME desktop** : ils annonçaient des décodeurs PNM/PBM que la crate
   `image` n'active pas, et omettaient le GIF pourtant supporté.
 
+### Ajouté
+
+- **Index spatial kd-tree** : remplacement de la recherche en spirale du
+  SeedGrid par un kd-tree, réduisant les requêtes du plus proche voisin de
+  O(√n) à O(log n). Validé contre une recherche exhaustive avec des résultats
+  identiques.
+- **Initialisation k-means++** : remplacement de l'échantillonnage aléatoire
+  par k-means++ pour de meilleurs clusters initiaux et une convergence plus
+  rapide dans l'algorithme K-means.
+- **Tests de propriété** : ajout de tests `proptest` validant les invariants
+  (dimensions de sortie, bornes de densité, reproductibilité avec `rng_seed`).
+- **Tests de régression** : ajout de tests de régression basés sur des images
+  de référence pour tous les algorithmes et formes de points, avec
+  `POINTIMG_UPDATE_REFERENCES=1` pour mettre à jour les références après des
+  changements intentionnels.
+- **Benchmarks supplémentaires** : grandes images 1024×1024, images uniformes
+  vs bruitées, et impact du nombre d'itérations k-means.
+- **Options CLI** : `--list-presets` pour lister les presets intégrés,
+  `--describe-algo` pour obtenir les descriptions d'algorithmes et paramètres.
+- **Cache des presets** : `builtin_presets()` met désormais en cache son
+  résultat avec `OnceLock` pour éviter les recalculs (y compris les recherches
+  gettext) à chaque appel.
+
+### Corrigé
+
+- **Artefact de bandes dans le rendu parallèle** : correction d'un mismatch
+  entre le `n_bands` calculé et le nombre réel de chunks produits par
+  `par_chunks_mut`, ce qui causait que certaines bandes n'étaient jamais
+  rendues. Corrigé dans `draw_sorted_bands_rgb`, `draw_sorted_bands_rgba`, et
+  `draw_halftone_bands`.
+
+### Modifié
+
+- **Documentation API** : enrichissement des docs de module avec un tableau de
+  comparaison d'algorithmes et des exemples d'usage pour Voronoi et Halftone.
+- **CONTRIBUTING.md** : expansion avec un workflow de développement détaillé,
+  des directives pour ajouter des algorithmes/presets/ traductions, et des
+  instructions de test.
+
 ## [0.2.0] - 2026-10-24
 
 ### Ajouté

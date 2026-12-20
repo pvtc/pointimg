@@ -271,6 +271,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Desktop MIME types** advertised PNM/PBM decoders that the `image` crate is
   not built with, and omitted GIF although it is supported.
 
+### Added
+
+- **kd-tree spatial index**: replaced the SeedGrid spiral search with a kd-tree,
+  reducing nearest-neighbor queries from O(√n) to O(log n). Validated against
+  brute-force search with identical results.
+- **k-means++ initialization**: replaced random sampling with k-means++ for
+  better initial clusters and faster convergence in the K-means algorithm.
+- **Property-based tests**: added `proptest` tests validating invariants
+  (output dimensions, density bounds, reproducibility with `rng_seed`).
+- **Regression tests**: added reference-image-based regression tests for all
+  algorithms and dot shapes, with `POINTIMG_UPDATE_REFERENCES=1` to update
+  references after intentional changes.
+- **Additional benchmarks**: large 1024×1024 images, uniform vs noisy images,
+  and k-means iteration count impact.
+- **CLI options**: `--list-presets` to list built-in presets, `--describe-algo`
+  to get algorithm descriptions and parameters.
+- **Preset caching**: `builtin_presets()` now caches its result with `OnceLock`
+  to avoid recomputation (including gettext lookups) on every call.
+
+### Fixed
+
+- **Banding artifact in parallel rendering**: fixed a mismatch between the
+  computed `n_bands` and the actual number of chunks produced by
+  `par_chunks_mut`, which caused some bands to never be rendered. Fixed in
+  `draw_sorted_bands_rgb`, `draw_sorted_bands_rgba`, and `draw_halftone_bands`.
+
+### Changed
+
+- **API documentation**: enriched module-level docs with algorithm comparison
+  table and usage examples for Voronoi and Halftone.
+- **CONTRIBUTING.md**: expanded with detailed development workflow, guidelines
+  for adding algorithms/presets/translations, and testing instructions.
+
 ## [0.2.0] - 2026-10-24
 
 ### Added
