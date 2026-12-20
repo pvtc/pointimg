@@ -97,6 +97,59 @@ pub(crate) fn render(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> Rgb
     dst
 }
 
+/// Half-extent (in pixels) of the square bounding box searched around a dot
+/// center: the shape's largest radius plus one pixel of anti-aliasing margin.
+#[inline]
+fn dot_bbox(r_f: f32, shape: DotShape) -> i32 {
+    match shape {
+        DotShape::Ellipse { aspect, .. } => {
+            let b = (r_f / aspect.max(0.01)).max(1.0);
+            (r_f.max(b).ceil() as i32) + 1
+        }
+        _ => (r_f.ceil() as i32) + 1,
+    }
+}
+
+/// Rows a dot can paint: its bounding box clipped to the image.
+///
+/// The banded renderers precompute it once per dot, so a band can skip the
+/// dots that fall entirely outside it without redoing the geometry.
+fn dot_y_range(dot: &Dot, shape: DotShape, img_h: u32) -> (i32, i32) {
+    let b = dot_bbox(dot.radius, shape) as f32;
+    let py_min = ((dot.y - b).ceil() as i32).max(0);
+    let py_max = ((dot.y + b).floor() as i32).min(img_h as i32 - 1);
+    (py_min, py_max)
+}
+
+/// Per band, the indices of the dots whose vertical extent intersects it, in
+/// the order of the input (hence in global draw order).
+///
+/// Without it, every band scans the whole dot list: O(bands × dots) calls to
+/// the drawing prologue even though a dot usually touches a single band. The
+/// lists preserve order, so each band replays exactly the same dots as before,
+/// in the same order: the output is unchanged.
+fn band_buckets(
+    ranges: impl Iterator<Item = (i32, i32)>,
+    n_bands: usize,
+    band_rows: usize,
+) -> Vec<Vec<usize>> {
+    let mut buckets = vec![Vec::new(); n_bands];
+    for (index, (py_min, py_max)) in ranges.enumerate() {
+        if py_max < py_min {
+            continue;
+        }
+        // Ranges are image-clipped by `dot_y_range`, but the helper stays
+        // total: a negative row simply belongs to the first band, and a row
+        // past the last band to the last one.
+        let first = (py_min.max(0) as usize / band_rows).min(n_bands - 1);
+        let last = (py_max.max(0) as usize / band_rows).min(n_bands - 1);
+        for bucket in &mut buckets[first..=last] {
+            bucket.push(index);
+        }
+    }
+    buckets
+}
+
 /// Draws the dots in parallel horizontal bands (by radius). Each band applies
 /// the dots in the global order (decreasing radius) while bounding the pixels
 /// to its own lines — a result identical to sequential drawing.
@@ -107,13 +160,19 @@ fn draw_sorted_bands_rgb(dst: &mut RgbImage, sorted: &[&Dot], shape: DotShape) {
         .min(h as usize)
         .max(1);
     let band_rows = (h as usize).div_ceil(n_bands.max(1));
+    let buckets = band_buckets(
+        sorted.iter().map(|dot| dot_y_range(dot, shape, h)),
+        n_bands,
+        band_rows,
+    );
     let raw: &mut [u8] = dst.as_mut();
     raw.par_chunks_mut(band_rows * stride)
         .enumerate()
         .for_each(|(b, band)| {
             let y0 = b * band_rows;
             let y1 = y0.saturating_add(band_rows).min(h as usize);
-            for dot in sorted {
+            for &index in &buckets[b] {
+                let dot = sorted[index];
                 if dot.radius <= 0.0 {
                     continue;
                 }
@@ -174,15 +233,7 @@ fn draw_dot_clipped(
     y_clip: (u32, u32),
     blend: &mut impl FnMut(u32, u32, u32),
 ) {
-    let bbox = match shape {
-        DotShape::Ellipse { aspect, .. } => {
-            let a = r_f;
-            let b = (r_f / aspect.max(0.01)).max(1.0);
-            (a.max(b).ceil() as i32) + 1
-        }
-        _ => (r_f.ceil() as i32) + 1,
-    };
-    let b = bbox as f32;
+    let b = dot_bbox(r_f, shape) as f32;
     let (iw, ih) = (img_w as i32, img_h as i32);
 
     let px_min = (cx_f - b).ceil() as i32;
@@ -651,6 +702,11 @@ fn draw_sorted_bands_rgba(
         .min(h as usize)
         .max(1);
     let band_rows = (h as usize).div_ceil(n_bands.max(1));
+    let buckets = band_buckets(
+        sorted.iter().map(|dot| dot_y_range(dot, shape, h)),
+        n_bands,
+        band_rows,
+    );
     let raw: &mut [u8] = dst.as_mut();
     raw.par_chunks_mut(band_rows * stride)
         .enumerate()
@@ -663,13 +719,14 @@ fn draw_sorted_bands_rgba(
             }
             let y0 = b * band_rows;
             let y1 = y0.saturating_add(band_rows).min(h as usize);
-            for dot in sorted {
+            for &index in &buckets[b] {
                 if interrupted.load(Ordering::Relaxed)
                     || cancel.is_some_and(|token| token.load(Ordering::Relaxed))
                 {
                     interrupted.store(true, Ordering::Relaxed);
                     return;
                 }
+                let dot = sorted[index];
                 if dot.radius <= 0.0 {
                     continue;
                 }
@@ -725,7 +782,7 @@ fn blend_rgba_band(band: &mut [u8], off: usize, color: [u8; 3], coverage: u32) {
 
 // ─── Halftone rendering (multiply composite, ink-over-ink) ────────────────────
 
-/// Paints a dot on an RGBA canvas in **multiply** mode: every already painted
+/// Paints a dot on an RGBA band in **multiply** mode: every already painted
 /// pixel is multiplied by the transmission mask of the ink (modulated by the
 /// alpha coverage).
 ///
@@ -734,9 +791,8 @@ fn blend_rgba_band(band: &mut [u8], off: usize, color: [u8; 3], coverage: u32) {
 /// "over" mode, the result of Magenta + Yellow is truly Red and not a
 /// yellow/magenta stacking.
 fn blend_multiply_coverage(
-    dst: &mut RgbaImage,
-    px: u32,
-    py: u32,
+    band: &mut [u8],
+    off: usize,
     ink: [u8; 3],
     coverage: u32,
     transparent: bool,
@@ -744,7 +800,7 @@ fn blend_multiply_coverage(
     debug_assert!(coverage > 0 && coverage <= AA_TOTAL);
     // alpha in [0, 1] = fraction of the pixel covered by the dot.
     let a = coverage as f32 / AA_TOTAL as f32;
-    let p = dst.get_pixel_mut(px, py);
+    let p = &mut band[off..off + 4];
 
     if !transparent {
         // Opaque paper: keep the historical multiply exactly (alpha 255).
@@ -795,9 +851,19 @@ fn blend_multiply_coverage(
     p[3] = (out_a * 255.0 + 0.5) as u8;
 }
 
+/// Draws one halftone dot into a parallel band `[y0, y1)` of the canvas.
+///
+/// The geometry (bounding box, anti-aliasing, clipping) is shared with the RGB
+/// path through [`draw_dot_clipped`]: only the compositing differs (multiply
+/// instead of "over").
 #[allow(clippy::too_many_arguments)]
-fn draw_dot_halftone(
-    dst: &mut RgbaImage,
+fn draw_dot_halftone_band(
+    img_w: u32,
+    img_h: u32,
+    band: &mut [u8],
+    stride: usize,
+    y0: u32,
+    y1: u32,
     cx_f: f32,
     cy_f: f32,
     r_f: f32,
@@ -806,97 +872,99 @@ fn draw_dot_halftone(
     transparent: bool,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let (iw, ih) = dst.dimensions();
-
-    let bbox = match shape {
-        DotShape::Ellipse { aspect, .. } => {
-            let a_axis = r_f;
-            let b_axis = (r_f / aspect.max(0.01)).max(1.0);
-            (a_axis.max(b_axis).ceil() as i32).saturating_add(1)
-        }
-        _ => (r_f.ceil() as i32).saturating_add(1),
-    };
-    let b = bbox as f32;
-
-    // Clip before iterating: a low screen frequency can produce a dot much
-    // larger than the canvas, but only on-image pixels may be sampled.
-    let px_min = ((cx_f - b).ceil() as i32).max(0);
-    let px_max = ((cx_f + b).floor() as i32).min(iw as i32 - 1);
-    let py_min = ((cy_f - b).ceil() as i32).max(0);
-    let py_max = ((cy_f + b).floor() as i32).min(ih as i32 - 1);
-    if px_min > px_max || py_min > py_max {
-        return Ok(());
+    draw_dot_clipped(
+        img_w,
+        img_h,
+        cx_f,
+        cy_f,
+        r_f,
+        shape,
+        (y0, y1),
+        &mut |px: u32, py: u32, cov: u32| {
+            // Checked per blended pixel: a relaxed load is negligible next to
+            // the coverage computation, and a single dot can cover the whole
+            // canvas at a very low screen frequency.
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let off = (py as usize - y0 as usize) * stride + px as usize * 4;
+            blend_multiply_coverage(band, off, ink, cov, transparent);
+        },
+    );
+    if cancel.load(Ordering::Relaxed) {
+        Err(cancelled())
+    } else {
+        Ok(())
     }
+}
 
-    match shape {
-        DotShape::Circle => {
-            let r2 = r_f * r_f;
-            for py in py_min..=py_max {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(cancelled());
+/// Draws halftone dots in parallel horizontal bands.
+///
+/// Multiply compositing is per pixel, so a band only touches its own rows; and
+/// every band still applies the dots in the global generation order, which
+/// keeps the rounded `u8` multiply bit-for-bit identical to the sequential
+/// loop (a multiply is mathematically commutative, but the intermediate
+/// rounding is not).
+fn draw_halftone_bands(
+    dst: &mut RgbaImage,
+    dots: &[Dot],
+    shape: DotShape,
+    transparent: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let (w, h) = dst.dimensions();
+    let stride = w as usize * 4;
+    let n_bands = (rayon::current_num_threads().max(1) * 4)
+        .min(h as usize)
+        .max(1);
+    let band_rows = (h as usize).div_ceil(n_bands.max(1));
+    let buckets = band_buckets(
+        dots.iter().map(|dot| dot_y_range(dot, shape, h)),
+        n_bands,
+        band_rows,
+    );
+    let interrupted = AtomicBool::new(false);
+    let raw: &mut [u8] = dst.as_mut();
+    raw.par_chunks_mut(band_rows * stride)
+        .enumerate()
+        .for_each(|(b, band)| {
+            let y0 = b * band_rows;
+            let y1 = y0.saturating_add(band_rows).min(h as usize);
+            for &index in &buckets[b] {
+                if interrupted.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+                    interrupted.store(true, Ordering::Relaxed);
+                    return;
                 }
-                for px in px_min..=px_max {
-                    let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| lx * lx + ly * ly <= r2);
-                    if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
-                    }
+                let dot = &dots[index];
+                if dot.radius <= 0.0 {
+                    continue;
                 }
-            }
-        }
-        DotShape::Square => {
-            for py in py_min..=py_max {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(cancelled());
-                }
-                for px in px_min..=px_max {
-                    let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
-                        lx.abs() <= r_f && ly.abs() <= r_f
-                    });
-                    if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
-                    }
-                }
-            }
-        }
-        DotShape::Ellipse { aspect, angle_deg } => {
-            let a_axis = r_f;
-            let b_axis = (r_f / aspect.max(0.01)).max(1.0);
-            let ang = angle_deg * PI / 180.0;
-            let (cos_a, sin_a) = (ang.cos(), ang.sin());
-            for py in py_min..=py_max {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(cancelled());
-                }
-                for px in px_min..=px_max {
-                    let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
-                        let rx = lx * cos_a + ly * sin_a;
-                        let ry = -lx * sin_a + ly * cos_a;
-                        (rx / a_axis).powi(2) + (ry / b_axis).powi(2) <= 1.0
-                    });
-                    if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
-                    }
-                }
-            }
-        }
-        DotShape::RegularPolygon { sides } => {
-            let n = sides.max(3) as usize;
-            for py in py_min..=py_max {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(cancelled());
-                }
-                for px in px_min..=px_max {
-                    let cov = coverage_aa(px, py, cx_f, cy_f, |lx, ly| {
-                        point_in_regular_polygon(lx, ly, r_f, n)
-                    });
-                    if cov > 0 {
-                        blend_multiply_coverage(dst, px as u32, py as u32, ink, cov, transparent);
-                    }
+                let drawn = draw_dot_halftone_band(
+                    w,
+                    h,
+                    band,
+                    stride,
+                    y0 as u32,
+                    y1 as u32,
+                    dot.x,
+                    dot.y,
+                    dot.radius,
+                    dot.color,
+                    shape,
+                    transparent,
+                    cancel,
+                );
+                if drawn.is_err() {
+                    interrupted.store(true, Ordering::Relaxed);
+                    return;
                 }
             }
-        }
+        });
+    if interrupted.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
+        Err(cancelled())
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 /// Halftone rendering: starts from the paper (bg_color, or white if
@@ -942,26 +1010,9 @@ fn render_halftone_impl(
     };
     let mut dst = RgbaImage::from_pixel(w, h, paper);
 
-    // No sorting needed: multiply is commutative. But the generation order
-    // (per channel) is kept for consistency with the Jest-like tests.
-    for dot in dots {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
-        }
-        if dot.radius <= 0.0 {
-            continue;
-        }
-        draw_dot_halftone(
-            &mut dst,
-            dot.x,
-            dot.y,
-            dot.radius,
-            dot.color,
-            params.dot_shape,
-            params.transparent,
-            cancel,
-        )?;
-    }
+    // Multiply compositing is per pixel: the dots are drawn in parallel bands,
+    // each band replaying the global dot order (see `draw_halftone_bands`).
+    draw_halftone_bands(&mut dst, dots, params.dot_shape, params.transparent, cancel)?;
     Ok(dst)
 }
 
@@ -1198,6 +1249,59 @@ mod tests {
             vec![[255, 0, 0], [0, 0, 255]],
             "les couleurs uniques restent dans leur ordre d'apparition"
         );
+    }
+
+    #[test]
+    fn band_buckets_hold_exactly_the_intersecting_dots_in_order() {
+        // Mixed ranges: before the image, a single row, a full-height dot,
+        // inside one band, and a range straddling band boundaries.
+        let ranges = [(-3, 2), (5, 5), (0, 100), (10, 12), (40, 40), (7, 9)];
+        let (n_bands, band_rows) = (8usize, 13usize);
+        let buckets = band_buckets(ranges.iter().copied(), n_bands, band_rows);
+        assert_eq!(buckets.len(), n_bands);
+        for (b, bucket) in buckets.iter().enumerate() {
+            let y0 = (b * band_rows) as i32;
+            let y1 = ((b + 1) * band_rows) as i32 - 1;
+            for (i, &(py_min, py_max)) in ranges.iter().enumerate() {
+                let intersects = py_max >= py_min && py_max >= y0 && py_min <= y1;
+                assert_eq!(bucket.contains(&i), intersects, "bande {b}, point {i}");
+            }
+            // Global order is preserved inside every band.
+            assert!(bucket.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+    }
+
+    #[test]
+    fn halftone_render_is_independent_of_the_thread_count() {
+        // The bands only change which rows a thread owns; the per-pixel dot
+        // order (hence the rounded multiply) must stay identical.
+        let src = RgbImage::from_fn(96, 61, |x, y| {
+            Rgb([(x * 5) as u8, (y * 7) as u8, ((x ^ y) * 3) as u8])
+        });
+        let dots: Vec<Dot> = (0..200)
+            .map(|i| Dot {
+                x: (i * 13 % 96) as f32 + 0.25,
+                y: (i * 29 % 61) as f32 + 0.5,
+                radius: 1.0 + (i % 7) as f32,
+                color: [
+                    (i * 11 % 256) as u8,
+                    (i * 3 % 256) as u8,
+                    (i * 17 % 256) as u8,
+                ],
+            })
+            .collect();
+        let params = FilterParams {
+            transparent: true,
+            ..FilterParams::default()
+        };
+        let run = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .expect("pool de test")
+                .install(|| render_halftone(&src, &dots, &params))
+        };
+        assert_eq!(run(1).as_raw(), run(8).as_raw());
     }
 
     #[test]
