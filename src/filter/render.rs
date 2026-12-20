@@ -438,6 +438,10 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
     }
     let mut centers = diverse_initial_centers(&unique_colors, &dot_to_unique, n);
 
+    // Pre-allocate accumulation buffers to avoid per-iteration allocations.
+    let mut sums = vec![[0f64; 3]; n];
+    let mut counts = vec![0u64; n];
+
     // Stop early when the color centers have converged.
     for _ in 0..10 {
         // Best center per unique color: increasing scan, the first minimum
@@ -463,8 +467,9 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
             })
             .collect();
 
-        let mut sums = vec![[0f64; 3]; n];
-        let mut counts = vec![0u64; n];
+        // Reset buffers in place instead of reallocating.
+        sums.fill([0.0; 3]);
+        counts.fill(0);
         // Accumulation in the original order of the dots to preserve the f64
         // sum exactly (hence the bit-for-bit result).
         for (dot, &unique_idx) in dots.iter().zip(&dot_to_unique) {
@@ -1076,9 +1081,14 @@ mod tests {
         }
         let mut centers = diverse_initial_centers(&unique_colors, &dot_to_unique, n);
 
+        // Pre-allocate accumulation buffers to avoid per-iteration allocations.
+        let mut sums = vec![[0f64; 3]; n];
+        let mut counts = vec![0u64; n];
+
         for _ in 0..10 {
-            let mut sums = vec![[0f64; 3]; n];
-            let mut counts = vec![0u64; n];
+            // Reset buffers in place instead of reallocating.
+            sums.fill([0.0; 3]);
+            counts.fill(0);
             for dot in dots {
                 let candidate = [
                     dot.color[0] as f32,
