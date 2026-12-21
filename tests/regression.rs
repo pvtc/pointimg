@@ -66,8 +66,8 @@ fn images_match(expected: &RgbImage, actual: &RgbImage, tolerance: u8) -> bool {
             let e = expected.get_pixel(x, y);
             let a = actual.get_pixel(x, y);
             for c in 0..3 {
-                let diff = (e[c] as i32 - a[c] as i32).abs() as u8;
-                if diff > tolerance {
+                let diff = (e[c] as i32 - a[c] as i32).unsigned_abs();
+                if diff > tolerance as u32 {
                     return false;
                 }
             }
@@ -86,8 +86,8 @@ fn regression_grid_default() {
         ..FilterParams::default()
     };
     let cancel = AtomicBool::new(false);
-    let (output, _) = filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {})
-        .expect("filter failed");
+    let (output, _) =
+        filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {}).expect("filter failed");
 
     let reference = load_or_create_reference("grid_default", &output);
     assert!(
@@ -107,8 +107,8 @@ fn regression_voronoi_default() {
         ..FilterParams::default()
     };
     let cancel = AtomicBool::new(false);
-    let (output, _) = filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {})
-        .expect("filter failed");
+    let (output, _) =
+        filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {}).expect("filter failed");
 
     let reference = load_or_create_reference("voronoi_default", &output);
     assert!(
@@ -128,8 +128,8 @@ fn regression_kmeans_default() {
         ..FilterParams::default()
     };
     let cancel = AtomicBool::new(false);
-    let (output, _) = filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {})
-        .expect("filter failed");
+    let (output, _) =
+        filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {}).expect("filter failed");
 
     let reference = load_or_create_reference("kmeans_default", &output);
     assert!(
@@ -148,8 +148,8 @@ fn regression_quadtree_default() {
         ..FilterParams::default()
     };
     let cancel = AtomicBool::new(false);
-    let (output, _) = filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {})
-        .expect("filter failed");
+    let (output, _) =
+        filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {}).expect("filter failed");
 
     let reference = load_or_create_reference("quadtree_default", &output);
     assert!(
@@ -168,8 +168,8 @@ fn regression_uniform_image() {
         ..FilterParams::default()
     };
     let cancel = AtomicBool::new(false);
-    let (output, _) = filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {})
-        .expect("filter failed");
+    let (output, _) =
+        filter::apply_with_progress(&img, &params, &cancel, |_, _, _| {}).expect("filter failed");
 
     let reference = load_or_create_reference("uniform_voronoi", &output);
     assert!(

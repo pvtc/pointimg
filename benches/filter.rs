@@ -176,11 +176,7 @@ fn large_bench_image() -> RgbImage {
             0 => image::Rgb([255, 100, 50]),
             1 => image::Rgb([50, 255, 100]),
             2 => image::Rgb([100, 50, 255]),
-            _ => image::Rgb([
-                (x as u8).wrapping_mul(3),
-                (y as u8).wrapping_mul(5),
-                128,
-            ]),
+            _ => image::Rgb([(x as u8).wrapping_mul(3), (y as u8).wrapping_mul(5), 128]),
         }
     })
 }
@@ -195,11 +191,17 @@ fn noisy_bench_image() -> RgbImage {
     let (w, h) = (400u32, 400u32);
     let mut rng: u64 = 0x12345678;
     RgbImage::from_fn(w, h, |_, _| {
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let r = (rng >> 32) as u8;
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let g = (rng >> 32) as u8;
-        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let b = (rng >> 32) as u8;
         image::Rgb([r, g, b])
     })
@@ -212,7 +214,7 @@ fn bench_large_image(c: &mut Criterion) {
         (img.width() * img.height()) as u64,
     ));
     group.sample_size(10);
-    
+
     for algo in [Algorithm::Grid, Algorithm::Kmeans, Algorithm::Voronoi] {
         let params = FilterParams {
             algorithm: algo,
@@ -233,20 +235,20 @@ fn bench_large_image(c: &mut Criterion) {
 
 fn bench_image_types(c: &mut Criterion) {
     let mut group = c.benchmark_group("image_types");
-    
+
     // Uniform image
     let uniform = uniform_bench_image();
     let params = default_for(Algorithm::Voronoi);
     group.bench_function("uniform_voronoi", |b| {
         b.iter(|| filter::apply(black_box(&uniform), black_box(&params)).unwrap());
     });
-    
+
     // Noisy image
     let noisy = noisy_bench_image();
     group.bench_function("noisy_voronoi", |b| {
         b.iter(|| filter::apply(black_box(&noisy), black_box(&params)).unwrap());
     });
-    
+
     // Density map on different image types
     group.bench_function("density_uniform", |b| {
         b.iter(|| filter::compute_density_image(black_box(&uniform), 0.7));
@@ -254,14 +256,14 @@ fn bench_image_types(c: &mut Criterion) {
     group.bench_function("density_noisy", |b| {
         b.iter(|| filter::compute_density_image(black_box(&noisy), 0.7));
     });
-    
+
     group.finish();
 }
 
 fn bench_kmeans_iterations(c: &mut Criterion) {
     let img = bench_image();
     let mut group = c.benchmark_group("kmeans_iterations");
-    
+
     for iters in [1, 3, 5, 10] {
         let params = FilterParams {
             algorithm: Algorithm::Kmeans,

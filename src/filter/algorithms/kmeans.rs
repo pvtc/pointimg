@@ -1,6 +1,6 @@
 use crate::filter::params::{Dot, FilterParams};
 use crate::filter::render::{radius_for_dot, render, soft_cap_radius};
-use crate::filter::sampling::{make_rng_seed, nearest_neighbor_radii, lcg_next};
+use crate::filter::sampling::{lcg_next, make_rng_seed, nearest_neighbor_radii};
 use crate::filter::seedgrid::SeedGrid;
 use crate::filter::util::luminance;
 use anyhow::Result;
@@ -18,12 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Instead of random sampling, picks centers with probability proportional
 /// to D(x)² where D(x) is the distance to the nearest existing center.
 /// This gives better initial clusters and faster convergence.
-fn kmeans_plus_plus_init(
-    src: &RgbImage,
-    density: &[f32],
-    k: usize,
-    seed: u64,
-) -> Vec<[f32; 5]> {
+fn kmeans_plus_plus_init(src: &RgbImage, density: &[f32], k: usize, seed: u64) -> Vec<[f32; 5]> {
     let (width, height) = src.dimensions();
     let n_pixels = (width * height) as usize;
     if n_pixels == 0 || k == 0 {
@@ -58,12 +53,12 @@ fn kmeans_plus_plus_init(
     centers.push([px, py, p[0] as f32, p[1] as f32, p[2] as f32]);
 
     // Update distances
-    for i in 0..n_pixels {
+    for (i, dist) in distances.iter_mut().enumerate() {
         let x = (i % width as usize) as f32;
         let y = (i / width as usize) as f32;
         let dx = x - px;
         let dy = y - py;
-        distances[i] = dx * dx + dy * dy;
+        *dist = dx * dx + dy * dy;
     }
 
     // Pick remaining centers
@@ -103,14 +98,14 @@ fn kmeans_plus_plus_init(
         centers.push([x, y, p[0] as f32, p[1] as f32, p[2] as f32]);
 
         // Update distances with the new center
-        for i in 0..n_pixels {
+        for (i, dist) in distances.iter_mut().enumerate() {
             let px_i = (i % width as usize) as f32;
             let py_i = (i / width as usize) as f32;
             let dx = px_i - x;
             let dy = py_i - y;
             let d = dx * dx + dy * dy;
-            if d < distances[i] {
-                distances[i] = d;
+            if d < *dist {
+                *dist = d;
             }
         }
     }
@@ -209,15 +204,22 @@ where
                         let fr = norm_lut[p[0] as usize];
                         let fg = norm_lut[p[1] as usize];
                         let fb = norm_lut[p[2] as usize];
-                        let best = grid.nearest_by(px as f32, py as f32, norm_x, norm_y, &positions, |i| {
-                            let cn = &centers_norm[i];
-                            let dx = fx - cn[0];
-                            let dy = fy - cn[1];
-                            let dr = fr - cn[2];
-                            let dg = fg - cn[3];
-                            let db = fb - cn[4];
-                            dx * dx + dy * dy + dr * dr + dg * dg + db * db
-                        });
+                        let best = grid.nearest_by(
+                            px as f32,
+                            py as f32,
+                            norm_x,
+                            norm_y,
+                            &positions,
+                            |i| {
+                                let cn = &centers_norm[i];
+                                let dx = fx - cn[0];
+                                let dy = fy - cn[1];
+                                let dr = fr - cn[2];
+                                let dg = fg - cn[3];
+                                let db = fb - cn[4];
+                                dx * dx + dy * dy + dr * dr + dg * dg + db * db
+                            },
+                        );
                         sums[best][0] += px as f64;
                         sums[best][1] += py as f64;
                         sums[best][2] += p[0] as f64;

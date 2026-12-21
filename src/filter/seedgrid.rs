@@ -85,7 +85,11 @@ impl SeedGrid {
         };
 
         // Search the side containing the query point first.
-        let (near, far) = if diff < 0.0 { (first, second) } else { (second, first) };
+        let (near, far) = if diff < 0.0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
         self.search_nearest(near, fx, fy, seeds, best_idx, best_dist);
 
         // Search the other side only if the splitting plane is close enough.
@@ -135,6 +139,7 @@ impl SeedGrid {
         best_idx
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn search_nearest_by<F>(
         &self,
         node_idx: usize,
@@ -170,14 +175,22 @@ impl SeedGrid {
         };
 
         // Search the side containing the query point first.
-        let (near, far) = if diff < 0.0 { (first, second) } else { (second, first) };
-        self.search_nearest_by(near, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist);
+        let (near, far) = if diff < 0.0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        self.search_nearest_by(
+            near, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist,
+        );
 
         // Search the other side only if the splitting plane is close enough.
         // The squared normalized distance along the split axis must be
         // compared to the best full distance found so far.
         if diff * diff < *best_dist {
-            self.search_nearest_by(far, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist);
+            self.search_nearest_by(
+                far, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist,
+            );
         }
     }
 }
@@ -239,13 +252,7 @@ mod tests {
 
     #[test]
     fn test_kd_tree_basic() {
-        let seeds = vec![
-            (0.0, 0.0),
-            (10.0, 10.0),
-            (5.0, 5.0),
-            (2.0, 8.0),
-            (8.0, 2.0),
-        ];
+        let seeds = vec![(0.0, 0.0), (10.0, 10.0), (5.0, 5.0), (2.0, 8.0), (8.0, 2.0)];
         let grid = SeedGrid::new(&seeds, 100, 100);
 
         // Query near (0,0) should return index 0

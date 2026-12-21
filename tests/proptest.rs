@@ -9,13 +9,9 @@ use proptest::prelude::*;
 
 /// Generate a random RGB image of given dimensions.
 fn arbitrary_image(w: u32, h: u32) -> impl Strategy<Value = RgbImage> {
-    prop::collection::vec(
-        prop::array::uniform3(0u8..=255),
-        (w * h) as usize,
+    prop::collection::vec(prop::array::uniform3(0u8..=255), (w * h) as usize).prop_map(
+        move |pixels| RgbImage::from_raw(w, h, pixels.into_iter().flatten().collect()).unwrap(),
     )
-    .prop_map(move |pixels| {
-        RgbImage::from_raw(w, h, pixels.into_iter().flatten().collect()).unwrap()
-    })
 }
 
 /// Crop an image to the given dimensions (top-left corner).
@@ -42,14 +38,16 @@ proptest! {
     ) {
         let cropped = crop_image(&img, w, h);
         let (cw, ch) = cropped.dimensions();
-        
+
         // Use conservative parameters that work for any image size
-        let mut params = FilterParams::default();
-        params.algorithm = algorithm;
-        params.num_points = 50;
-        params.cols = 10;
-        params.iterations = 3;
-        
+        let params = FilterParams {
+            algorithm,
+            num_points: 50,
+            cols: 10,
+            iterations: 3,
+            ..FilterParams::default()
+        };
+
         let result = filter::apply(&cropped, &params);
         prop_assert!(result.is_ok(), "Filter failed: {:?}", result.err());
         let output = result.unwrap();
@@ -63,12 +61,12 @@ proptest! {
     ) {
         let cropped = crop_image(&img, w, h);
         let (cw, ch) = cropped.dimensions();
-        
+
         let density = filter::compute_density_map(&cropped, 0.7);
         prop_assert_eq!(density.len(), (cw * ch) as usize, "Density map size must match pixel count");
-        
+
         for (i, &d) in density.iter().enumerate() {
-            prop_assert!(d >= 0.0 && d <= 1.0, 
+            prop_assert!((0.0..=1.0).contains(&d),
                 "Density value at index {} must be in [0,1], got {}", i, d);
         }
     }
@@ -83,22 +81,24 @@ proptest! {
         ]),
     ) {
         let cropped = crop_image(&img, w, h);
-        
-        let mut params = FilterParams::default();
-        params.algorithm = algorithm;
-        params.num_points = 30;
-        params.iterations = 3;
-        params.rng_seed = Some(42);
-        
+
+        let params = FilterParams {
+            algorithm,
+            num_points: 30,
+            iterations: 3,
+            rng_seed: Some(42),
+            ..FilterParams::default()
+        };
+
         let result1 = filter::apply(&cropped, &params);
         let result2 = filter::apply(&cropped, &params);
-        
+
         prop_assert!(result1.is_ok() && result2.is_ok(), "Both runs should succeed");
         let out1 = result1.unwrap();
         let out2 = result2.unwrap();
-        
+
         prop_assert_eq!(out1.dimensions(), out2.dimensions());
-        prop_assert_eq!(out1.as_raw(), out2.as_raw(), 
+        prop_assert_eq!(out1.as_raw(), out2.as_raw(),
             "Same seed must produce identical output");
     }
 
@@ -108,18 +108,20 @@ proptest! {
         img in arbitrary_image(64, 64),
     ) {
         let cropped = crop_image(&img, w, h);
-        
-        let mut params = FilterParams::default();
-        params.algorithm = Algorithm::Voronoi;
-        params.num_points = 30;
-        params.iterations = 3;
-        
-        params.rng_seed = Some(42);
+
+        let mut params = FilterParams {
+            algorithm: Algorithm::Voronoi,
+            num_points: 30,
+            iterations: 3,
+            rng_seed: Some(42),
+            ..FilterParams::default()
+        };
+
         let result1 = filter::apply(&cropped, &params).unwrap();
-        
+
         params.rng_seed = Some(123);
         let result2 = filter::apply(&cropped, &params).unwrap();
-        
+
         // With different seeds, results should almost always differ
         let differ = result1.as_raw() != result2.as_raw();
         prop_assert!(differ, "Different seeds should produce different results");

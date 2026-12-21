@@ -630,28 +630,46 @@ fn describe_algorithm(name: &str) -> Result<()> {
     let desc = match name.to_lowercase().as_str() {
         "grid" => (
             pointimg::frontend::gettext("Grid"),
-            pointimg::frontend::gettext("Uniform grid of dots. Fastest algorithm, good for patterns and geometric art."),
-            pointimg::frontend::gettext("Parameters: cols (number of columns), grid_gap, grid_angle_deg"),
+            pointimg::frontend::gettext(
+                "Uniform grid of dots. Fastest algorithm, good for patterns and geometric art.",
+            ),
+            pointimg::frontend::gettext(
+                "Parameters: cols (number of columns), grid_gap, grid_angle_deg",
+            ),
         ),
         "kmeans" | "k-means" => (
             pointimg::frontend::gettext("K-means"),
-            pointimg::frontend::gettext("Spatial k-means over (x, y, r, g, b). Adaptive clusters that follow image content."),
+            pointimg::frontend::gettext(
+                "Spatial k-means over (x, y, r, g, b). Adaptive clusters that follow image content.",
+            ),
             pointimg::frontend::gettext("Parameters: num_points, iterations, variance_sensitivity"),
         ),
         "voronoi" => (
             pointimg::frontend::gettext("Voronoi"),
-            pointimg::frontend::gettext("Lloyd stippling weighted by the density map. Organic, artistic look."),
-            pointimg::frontend::gettext("Parameters: num_points, iterations, variance_sensitivity, min_radius_ratio, max_radius_ratio"),
+            pointimg::frontend::gettext(
+                "Lloyd stippling weighted by the density map. Organic, artistic look.",
+            ),
+            pointimg::frontend::gettext(
+                "Parameters: num_points, iterations, variance_sensitivity, min_radius_ratio, max_radius_ratio",
+            ),
         ),
         "quadtree" => (
             pointimg::frontend::gettext("Quadtree"),
-            pointimg::frontend::gettext("Recursive subdivision by contrast. Detail-adaptive, preserves edges."),
-            pointimg::frontend::gettext("Parameters: num_points, variance_sensitivity, min_radius_ratio, max_radius_ratio"),
+            pointimg::frontend::gettext(
+                "Recursive subdivision by contrast. Detail-adaptive, preserves edges.",
+            ),
+            pointimg::frontend::gettext(
+                "Parameters: num_points, variance_sensitivity, min_radius_ratio, max_radius_ratio",
+            ),
         ),
         "halftone" => (
             pointimg::frontend::gettext("Halftone"),
-            pointimg::frontend::gettext("Multi-channel halftone screen (CMYK rosette or dominant colors). Print-like simulation."),
-            pointimg::frontend::gettext("Parameters: halftone (cmyk/dominant-N), screening (am/fm), halftone_frequency"),
+            pointimg::frontend::gettext(
+                "Multi-channel halftone screen (CMYK rosette or dominant colors). Print-like simulation.",
+            ),
+            pointimg::frontend::gettext(
+                "Parameters: halftone (cmyk/dominant-N), screening (am/fm), halftone_frequency",
+            ),
         ),
         other => {
             return Err(anyhow::anyhow!(
