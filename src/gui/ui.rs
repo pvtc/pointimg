@@ -1623,10 +1623,10 @@ impl App {
             return;
         };
         let available = ui.available_size();
-        let sw = source.size_vec2().x.max(1.0);
-        let sh = source.size_vec2().y.max(1.0);
-        let rw = result.size_vec2().x.max(1.0);
-        let rh = result.size_vec2().y.max(1.0);
+        let sw = source.resolution_vec2().x.max(1.0);
+        let sh = source.resolution_vec2().y.max(1.0);
+        let rw = result.resolution_vec2().x.max(1.0);
+        let rh = result.resolution_vec2().y.max(1.0);
         let zoom = if self.zoom_fit {
             (available.x / sw.max(rw))
                 .min((available.y - 22.0).max(32.0) / sh.max(rh))
@@ -1956,7 +1956,12 @@ fn show_pane(ui: &mut egui::Ui, pane: Pane<'_>) {
                     ui.available_height().max(1.0),
                 );
                 let (tw, th) = texture
-                    .map(|tex| (tex.size_vec2().x.max(1.0), tex.size_vec2().y.max(1.0)))
+                    .map(|tex| {
+                        (
+                            tex.resolution_vec2().x.max(1.0),
+                            tex.resolution_vec2().y.max(1.0),
+                        )
+                    })
                     .unwrap_or((w, h));
                 let scale = if zoom_fit {
                     (w / tw).min(h / th).max(0.01)
