@@ -66,7 +66,7 @@ egui = { version = "0.37", optional = true }
 # avoid pulling the whole wgpu surface, but the `gui` build then inherits the
 # backends from `egui-wgpu` (`wgpu/default`). Without them, `--features gpu`
 # alone instantiates wgpu with no backend and panics at the first `Instance`.
-wgpu = { version = "30", default-features = false, features = [
+wgpu = { version = "31", default-features = false, features = [
     "wgsl",
     "vulkan",
     "gles",
@@ -105,7 +105,7 @@ eframe = { version = "0.37", default-features = false, features = ["wgpu", "acce
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem"] }
 
 # ─── Dev (tests/benches) ──────────────────────────────────────────────────────
 
