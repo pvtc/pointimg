@@ -162,7 +162,7 @@ msgid "AM : la taille du dot code l'encre. FM : c'est la densité qui la code."
 msgstr "AM: dot size encodes ink. FM: density encodes it."
 
 #: src/gtk/controls.rs:797
-#: src/gui/ui.rs:2296
+#: src/gui/ui.rs:2301
 msgid "Angle"
 msgstr "Angle"
 
@@ -281,7 +281,7 @@ msgid "Appliquée au rendu et aux zones transparentes de la source"
 msgstr "Applied to rendering and transparent areas of the source"
 
 #: src/gtk/controls.rs:834
-#: src/gui/ui.rs:2177
+#: src/gui/ui.rs:2182
 msgid "Aucun"
 msgstr "None"
 
@@ -306,7 +306,7 @@ msgstr "No command matches."
 #: src/gtk/preview.rs:441
 #: src/gtk/preview.rs:465
 #: src/gui/ui.rs:1761
-#: src/gui/ui.rs:1980
+#: src/gui/ui.rs:1985
 #: src/gui/ui.rs:290
 #: src/gui/ui.rs:670
 msgid "Aucune image"
@@ -326,12 +326,12 @@ msgid "batch parallèle : {} worker(s) sur {} CPU(s)"
 msgstr "parallel batch: {} worker(s) on {} CPU(s)"
 
 #: src/gtk/controls.rs:837
-#: src/gui/ui.rs:2194
+#: src/gui/ui.rs:2199
 msgid "Bayer 4×4"
 msgstr "Bayer 4×4"
 
 #: src/gtk/controls.rs:838
-#: src/gui/ui.rs:2199
+#: src/gui/ui.rs:2204
 msgid "Bayer 8×8"
 msgstr "Bayer 8×8"
 
@@ -405,8 +405,8 @@ msgid "Canaux"
 msgstr "Channels"
 
 #: src/gtk/controls.rs:388
-#: src/gui/ui.rs:2252
-#: src/gui/ui.rs:2260
+#: src/gui/ui.rs:2257
+#: src/gui/ui.rs:2265
 msgid "Carré"
 msgstr "Square"
 
@@ -427,8 +427,8 @@ msgid "Cellules de la trame par unité de longueur"
 msgstr "Screen cells per unit length"
 
 #: src/gtk/controls.rs:387
-#: src/gui/ui.rs:2251
-#: src/gui/ui.rs:2259
+#: src/gui/ui.rs:2256
+#: src/gui/ui.rs:2264
 msgid "Cercle"
 msgstr "Circle"
 
@@ -590,7 +590,7 @@ msgid "Côte à côte"
 msgstr "Side by side"
 
 #: src/gtk/controls.rs:806
-#: src/gui/ui.rs:2306
+#: src/gui/ui.rs:2311
 msgid "Côtés"
 msgstr "Sides"
 
@@ -619,11 +619,11 @@ msgstr "Two runs with the same settings give the same result"
 msgid "Deux exécutions identiques donnent le même résultat"
 msgstr "Two identical runs give the same result"
 
-#: src/gui/ui.rs:2183
+#: src/gui/ui.rs:2188
 msgid "Diffusion de l'erreur : dégradés préservés, motif légèrement « verreux »"
 msgstr "Error diffusion: gradients preserved, slightly 'glassy' pattern"
 
-#: src/gui/ui.rs:2190
+#: src/gui/ui.rs:2195
 msgid "Diffusion à queue longue : moins de vers, motif plus lisse"
 msgstr "Long-tail diffusion: fewer worms, smoother pattern"
 
@@ -636,7 +636,7 @@ msgid "Dimensions de l'image chargée"
 msgstr "Loaded image dimensions"
 
 #: src/gtk/controls.rs:832
-#: src/gui/ui.rs:2209
+#: src/gui/ui.rs:2214
 msgid "Dithering"
 msgstr "Dithering"
 
@@ -662,8 +662,8 @@ msgid "Dézoomer (−)"
 msgstr "Zoom out (−)"
 
 #: src/gtk/controls.rs:389
-#: src/gui/ui.rs:2253
-#: src/gui/ui.rs:2267
+#: src/gui/ui.rs:2258
+#: src/gui/ui.rs:2272
 msgid "Ellipse"
 msgstr "Ellipse"
 
@@ -865,7 +865,7 @@ msgid "Filtre pointilliste — CLI"
 msgstr "Pointillist filter — CLI"
 
 #: src/gtk/controls.rs:835
-#: src/gui/ui.rs:2182
+#: src/gui/ui.rs:2187
 msgid "Floyd-Steinberg"
 msgstr "Floyd-Steinberg"
 
@@ -900,7 +900,7 @@ msgid "Format inconnu pour '{}'"
 msgstr "Unknown format for '{}'"
 
 #: src/gtk/controls.rs:786
-#: src/gui/ui.rs:2257
+#: src/gui/ui.rs:2262
 msgid "Forme"
 msgstr "Shape"
 
@@ -1154,7 +1154,7 @@ msgstr "Could not normalize path '{}'"
 msgid "Impossible de sauvegarder '{}'"
 msgstr "Cannot save '{}'"
 
-#: src/gui/ui.rs:2207
+#: src/gui/ui.rs:2212
 msgid "Inconnu"
 msgstr "Unknown"
 
@@ -1208,7 +1208,7 @@ msgstr "Language changed. Restart the application to apply it."
 msgid "largeur invalide dans '{}'"
 msgstr "invalid width in '{}'"
 
-#: src/gui/ui.rs:2079
+#: src/gui/ui.rs:2084
 msgid "le curseur vient d'être dessiné"
 msgstr "the cursor has just been drawn"
 
@@ -1451,7 +1451,7 @@ msgstr "Open an image…"
 msgid "Ouvrir…"
 msgstr "Open…"
 
-#: src/gui/ui.rs:2178
+#: src/gui/ui.rs:2183
 msgid "Palette franche, sans motif"
 msgstr "Solid palette, no pattern"
 
@@ -1535,7 +1535,7 @@ msgstr "Estimated peak memory for the current computation."
 msgid "Placement"
 msgstr "Placement"
 
-#: src/gui/ui.rs:2136
+#: src/gui/ui.rs:2141
 msgid "Plage autorisée : {range_label}"
 msgstr "Allowed range: {range_label}"
 
@@ -1577,8 +1577,8 @@ msgid "polygon_sides doit etre entre 3 et 12, got {}"
 msgstr "polygon_sides must be between 3 and 12, got {}"
 
 #: src/gtk/controls.rs:390
-#: src/gui/ui.rs:2254
-#: src/gui/ui.rs:2280
+#: src/gui/ui.rs:2259
+#: src/gui/ui.rs:2285
 msgid "Polygone"
 msgstr "Polygon"
 
@@ -1710,7 +1710,7 @@ msgstr "Quick ¼"
 msgid "Rapide ½"
 msgstr "Quick ½"
 
-#: src/gui/ui.rs:2293
+#: src/gui/ui.rs:2298
 msgid "Rapport l/h"
 msgstr "W/H ratio"
 
@@ -1825,7 +1825,7 @@ msgid "Revenir à 100 % (1)"
 msgstr "Back to 100% (1)"
 
 #: src/gtk/controls.rs:836
-#: src/gui/ui.rs:2189
+#: src/gui/ui.rs:2194
 msgid "Riemersma"
 msgstr "Riemersma"
 
@@ -2094,11 +2094,11 @@ msgstr "Always at full resolution"
 msgid "Tramage de la palette quantifiée"
 msgstr "Dithering of the quantized palette"
 
-#: src/gui/ui.rs:2195
+#: src/gui/ui.rs:2200
 msgid "Tramage ordonné : rendu « pixel art », sans diffusion d'erreur"
 msgstr "Ordered dithering: 'pixel art' rendering, without error diffusion"
 
-#: src/gui/ui.rs:2200
+#: src/gui/ui.rs:2205
 msgid "Tramage ordonné plus fin : motif de trame 8×8"
 msgstr "Finer ordered dithering: 8×8 screen pattern"
 
@@ -2219,8 +2219,8 @@ msgstr "{:.1} GB"
 msgid "{:.1} Mo"
 msgstr "{:.1} MB"
 
-#: src/gui/ui.rs:2082
-#: src/gui/ui.rs:2133
+#: src/gui/ui.rs:2087
+#: src/gui/ui.rs:2138
 msgid ""
 "{hint}\n"
 "Plage autorisée : {range_label}"
