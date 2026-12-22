@@ -7,6 +7,8 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Modifié
 
 - **Rendu halftone en bandes parallèles** : le compositeur multiply était la
