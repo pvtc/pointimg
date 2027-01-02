@@ -1,6 +1,6 @@
 //! Pointillist filter logic.
 //!
-//! Four partitioning algorithms:
+//! Five point-placement algorithms:
 //!
 //! - `Grid`     : uniform grid — fastest, predictable, good for patterns
 //! - `Kmeans`   : spatial k-means (x, y, r, g, b) — adaptive clusters
@@ -196,6 +196,9 @@ where
     use std::sync::atomic::Ordering;
     let (w, h) = src.dimensions();
     validate_params(w, h, params)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
 
     // The quadtree segments on contrast through its own integral tables and
     // never uses the density map. Computing it would cost an O(pixels) pass
@@ -378,6 +381,12 @@ where
     F: FnMut(usize, usize, &RgbImage),
 {
     use std::sync::atomic::Ordering;
+    // Honour an already-requested cancellation before any work (including
+    // gamma linearization and the zero-iteration path, which has no loop
+    // iteration in which to check it later).
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
     // Halftone: no Lloyd iterations → a single pass, no progressive preview.
     if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
         if cancel.load(Ordering::Relaxed) {
@@ -483,6 +492,9 @@ where
     use std::sync::atomic::Ordering;
     let (w, h) = src.dimensions();
     validate_params(w, h, params)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(cancelled());
+    }
 
     if params.algorithm == Algorithm::Halftone && params.halftone != HalftoneMode::Off {
         if cancel.load(Ordering::Relaxed) {
@@ -1465,6 +1477,49 @@ mod tests {
             is_cancelled(&result.unwrap_err()),
             "l'erreur doit être de type Cancelled"
         );
+    }
+
+    #[test]
+    fn cancellation_is_honoured_at_entry_even_with_zero_iterations() {
+        let img = checkerboard(24, 20);
+        let cancel = AtomicBool::new(true);
+        for algorithm in [
+            Algorithm::Grid,
+            Algorithm::Kmeans,
+            Algorithm::Voronoi,
+            Algorithm::Quadtree,
+            Algorithm::Halftone,
+        ] {
+            for iterations in [0usize, 3] {
+                let params = FilterParams {
+                    algorithm,
+                    num_points: 20,
+                    cols: 6,
+                    iterations,
+                    rng_seed: Some(4),
+                    halftone: if algorithm == Algorithm::Halftone {
+                        HalftoneMode::Cmyk {
+                            angles: [15.0, 75.0, 0.0, 45.0],
+                        }
+                    } else {
+                        HalftoneMode::Off
+                    },
+                    ..FilterParams::default()
+                };
+                let error = apply_with_progress(&img, &params, &cancel, |_, _, _| {})
+                    .expect_err("apply_with_progress doit s'arrêter");
+                assert!(is_cancelled(&error), "{algorithm:?} it={iterations}");
+                let error = compute_dots_with_iteration_counts(&img, &params, &cancel, |_, _| {})
+                    .expect_err("compute_dots_with_iteration_counts doit s'arrêter");
+                assert!(is_cancelled(&error), "{algorithm:?} it={iterations}");
+                let error = apply_with_iteration_counts(&img, &params, &cancel, |_, _| {})
+                    .expect_err("apply_with_iteration_counts doit s'arrêter");
+                assert!(is_cancelled(&error), "{algorithm:?} it={iterations}");
+                let error = apply_rgba_with_iterations(&img, &params, &cancel, |_, _| {})
+                    .expect_err("apply_rgba_with_iterations doit s'arrêter");
+                assert!(is_cancelled(&error), "{algorithm:?} it={iterations}");
+            }
+        }
     }
 
     // ── density image ────────────────────────────────────────────────────────

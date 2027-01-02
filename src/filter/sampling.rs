@@ -22,6 +22,9 @@ pub(crate) fn importance_sample(
     k: usize,
     seed: u64,
 ) -> Vec<(u32, u32)> {
+    if width == 0 || height == 0 || k == 0 {
+        return Vec::new();
+    }
     let total: f64 = weights.iter().map(|&w| w as f64).sum();
     if total <= 0.0 {
         let mut rng: u64 = seed;
@@ -349,6 +352,13 @@ mod tests {
         let weights = vec![1.0f32; 64];
         let seeds = importance_sample(&weights, 8, 8, 8, 1);
         assert_eq!(seeds.len(), 8);
+    }
+
+    #[test]
+    fn importance_sample_empty_dimensions_or_zero_points_is_empty() {
+        assert!(importance_sample(&[], 0, 5, 4, 1).is_empty());
+        assert!(importance_sample(&[], 5, 0, 4, 1).is_empty());
+        assert!(importance_sample(&[1.0; 4], 2, 2, 0, 1).is_empty());
     }
 
     fn brute_force_neighbor_radii(seeds: &[(f32, f32)]) -> Vec<f32> {

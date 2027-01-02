@@ -21,6 +21,9 @@ struct Node {
     left: usize,
     right: usize,
     axis: u8, // 0 = x, 1 = y
+    /// Smallest `point_idx` in this subtree. Lets a tie on the splitting
+    /// plane prune a far subtree that cannot win the smallest-index tie-break.
+    min_idx: usize,
 }
 
 impl SeedGrid {
@@ -35,6 +38,7 @@ impl SeedGrid {
                     left: NONE,
                     right: NONE,
                     axis: 0,
+                    min_idx: 0,
                 }],
                 root: 0,
             };
@@ -93,7 +97,15 @@ impl SeedGrid {
         self.search_nearest(near, fx, fy, seeds, best_idx, best_dist);
 
         // Search the other side only if the splitting plane is close enough.
-        if diff * diff < *best_dist {
+        // A tie (`diff² == best_dist`) only matters if the far subtree holds
+        // a smaller index than the current best; without that check, a cloud
+        // of duplicate seeds would be rescanned at every query. A NaN split
+        // (from a non-finite seed) gives no usable bound, so it is searched.
+        let far_can_win = far != NONE
+            && (diff.is_nan()
+                || diff * diff < *best_dist
+                || (diff * diff == *best_dist && self.nodes[far].min_idx < *best_idx));
+        if far_can_win {
             self.search_nearest(far, fx, fy, seeds, best_idx, best_dist);
         }
     }
@@ -186,8 +198,14 @@ impl SeedGrid {
 
         // Search the other side only if the splitting plane is close enough.
         // The squared normalized distance along the split axis must be
-        // compared to the best full distance found so far.
-        if diff * diff < *best_dist {
+        // compared to the best full distance found so far; an exact tie only
+        // requires the far subtree when it can win the smallest-index tie-break.
+        // A NaN split cannot bound the far side, so it is searched too.
+        let far_can_win = far != NONE
+            && (diff.is_nan()
+                || diff * diff < *best_dist
+                || (diff * diff == *best_dist && self.nodes[far].min_idx < *best_idx));
+        if far_can_win {
             self.search_nearest_by(
                 far, fx, fy, norm_x, norm_y, seeds, dist, best_idx, best_dist,
             );
@@ -209,14 +227,16 @@ fn build_kd_tree(
 
     let axis = depth % 2; // Alternate between x and y
 
-    // Sort indices by the current axis
+    // Sort indices by the current axis. `total_cmp` (rather than
+    // `partial_cmp().unwrap()`) keeps a non-finite seed from panicking; NaN
+    // sorts last and the query searches both sides of such a split.
     indices.sort_by(|&a, &b| {
         let pa = seeds[a];
         let pb = seeds[b];
         if axis == 0 {
-            pa.0.partial_cmp(&pb.0).unwrap()
+            pa.0.total_cmp(&pb.0)
         } else {
-            pa.1.partial_cmp(&pb.1).unwrap()
+            pa.1.total_cmp(&pb.1)
         }
     });
 
@@ -230,6 +250,7 @@ fn build_kd_tree(
         left: NONE,
         right: NONE,
         axis: axis as u8,
+        min_idx: point_idx,
     });
 
     // Recursively build left and right subtrees.
@@ -237,10 +258,12 @@ fn build_kd_tree(
     if mid > 0 {
         let left = build_kd_tree(seeds, &mut indices[..mid], depth + 1, nodes);
         nodes[node_idx].left = left;
+        nodes[node_idx].min_idx = nodes[node_idx].min_idx.min(nodes[left].min_idx);
     }
     if mid + 1 < indices.len() {
         let right = build_kd_tree(seeds, &mut indices[mid + 1..], depth + 1, nodes);
         nodes[node_idx].right = right;
+        nodes[node_idx].min_idx = nodes[node_idx].min_idx.min(nodes[right].min_idx);
     }
 
     node_idx
@@ -297,5 +320,67 @@ mod tests {
             (1.0 - sx).powi(2) + (1.0 - sy).powi(2)
         });
         assert_eq!(result, 0);
+    }
+
+    #[test]
+    fn test_kd_tree_tie_breaks_on_smallest_index_with_duplicate_positions() {
+        // Duplicate seeds at the same position: every distance ties at zero,
+        // so the contract (smallest index, like Iterator::min_by) must hold.
+        // The root here is index 1 with index 0 in its left subtree.
+        let seeds = vec![(5.0, 5.0), (5.0, 5.0), (5.0, 5.0)];
+        let grid = SeedGrid::new(&seeds, 100, 100);
+        assert_eq!(grid.nearest(5.0, 5.0, &seeds), 0);
+        assert_eq!(
+            grid.nearest_by(5.0, 5.0, 1.0, 1.0, &seeds, |i| {
+                let (sx, sy) = seeds[i];
+                (5.0 - sx).powi(2) + (5.0 - sy).powi(2)
+            }),
+            0
+        );
+    }
+
+    #[test]
+    fn test_kd_tree_handles_nan_seed_coordinates() {
+        // NaN must not panic during the sort, and a finite query must still
+        // find the finite seed instead of keeping the root as best candidate.
+        let seeds = vec![(f32::NAN, 0.0), (1.0, 1.0)];
+        let grid = SeedGrid::new(&seeds, 10, 10);
+        assert_eq!(grid.nearest(1.0, 1.0, &seeds), 1);
+    }
+
+    #[test]
+    fn test_kd_tree_with_many_duplicates_matches_brute_force() {
+        let mut seeds: Vec<(f32, f32)> = Vec::new();
+        for i in 0..60u32 {
+            let x = ((i * 7) % 13) as f32;
+            let y = ((i * 11) % 17) as f32;
+            seeds.push((x, y));
+            if i % 3 == 0 {
+                seeds.push((x, y));
+            }
+        }
+        let grid = SeedGrid::new(&seeds, 20, 20);
+        for gy in 0..20 {
+            for gx in 0..20 {
+                let (fx, fy) = (gx as f32, gy as f32);
+                let dist = |i: usize| {
+                    let (sx, sy) = seeds[i];
+                    (fx - sx).powi(2) + (fy - sy).powi(2)
+                };
+                let expected = (0..seeds.len())
+                    .min_by(|&a, &b| dist(a).total_cmp(&dist(b)))
+                    .unwrap();
+                assert_eq!(
+                    grid.nearest(fx, fy, &seeds),
+                    expected,
+                    "nearest ({fx},{fy})"
+                );
+                assert_eq!(
+                    grid.nearest_by(fx, fy, 1.0, 1.0, &seeds, dist),
+                    expected,
+                    "nearest_by ({fx},{fy})"
+                );
+            }
+        }
     }
 }

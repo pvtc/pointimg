@@ -112,6 +112,11 @@ fn compute_density_map_cpu_with_cancel(
     let radius: usize = 4;
     let w = width as usize;
     let h = height as usize;
+    if w == 0 || h == 0 {
+        // Empty image: no pixel to query. Returning early also avoids
+        // `par_chunks_mut(0)` panicking in the per-pixel query loop.
+        return Ok(Vec::new());
+    }
     let n_pixels = w * h;
     let stride = w + 1;
 
@@ -288,6 +293,15 @@ pub fn density_to_image(density: &[f32], w: u32, h: u32) -> GrayImage {
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn density_map_of_an_empty_image_is_empty_instead_of_panicking() {
+        for (w, h) in [(0u32, 0u32), (0, 5), (5, 0)] {
+            let src = RgbImage::new(w, h);
+            assert!(compute_density_map_cpu(&src, 0.7).is_empty(), "{w}x{h}");
+            assert!(compute_density_map(&src, 0.7).is_empty(), "{w}x{h}");
+        }
+    }
 
     #[test]
     fn density_computation_honors_a_cancellation_token() {
