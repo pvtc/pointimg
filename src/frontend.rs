@@ -1179,6 +1179,112 @@ pub fn load_preset(path: &Path) -> Result<FilterParams, String> {
     FilterParams::from_toml_str(&contents).map_err(|e| e.to_string())
 }
 
+// ─── Internationalisation (gettext, pure Rust) ───────────────────────────────
+
+use gettext::Catalog;
+use std::sync::OnceLock;
+
+/// Interface language supported by the application.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Locale {
+    /// English.
+    #[default]
+    En,
+    /// French.
+    Fr,
+}
+
+impl Locale {
+    /// Short code used in preferences and the system environment.
+    pub fn code(self) -> &'static str {
+        match self {
+            Locale::En => "en",
+            Locale::Fr => "fr",
+        }
+    }
+
+    /// Parses a code; anything that is not `fr*` becomes English.
+    pub fn from_code(code: &str) -> Self {
+        let code = code.trim().to_ascii_lowercase();
+        if code.starts_with("fr") {
+            Locale::Fr
+        } else {
+            Locale::En
+        }
+    }
+}
+
+/// Guesses the language from the environment.
+pub fn detect_system_locale() -> Locale {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(value) = std::env::var(var) {
+            let value = value.to_ascii_lowercase();
+            if value.starts_with("fr") {
+                return Locale::Fr;
+            }
+            if !value.is_empty() && value != "c" && value != "posix" {
+                return Locale::En;
+            }
+        }
+    }
+    Locale::En
+}
+
+/// Embedded English catalogue (compiled .mo).
+static ENGLISH_MO: &[u8] = include_bytes!("../locales/en/LC_MESSAGES/pointimg.mo");
+
+/// Parsed English catalogue, initialised once.
+static ENGLISH_CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+fn english_catalog() -> Option<&'static Catalog> {
+    ENGLISH_CATALOG.get_or_init(|| {
+        Catalog::parse(Cursor::new(ENGLISH_MO)).unwrap_or_else(|_| Catalog::empty())
+    });
+    ENGLISH_CATALOG.get()
+}
+
+static LOCALE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Currently selected interface language.
+pub fn locale() -> Locale {
+    match LOCALE.load(Ordering::Relaxed) {
+        1 => Locale::Fr,
+        _ => Locale::En,
+    }
+}
+
+/// Changes the active language.
+pub fn set_locale(locale: Locale) {
+    LOCALE.store(
+        match locale {
+            Locale::En => 0,
+            Locale::Fr => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// Initialises the i18n layer (pure Rust, no system dependencies).
+pub fn init_i18n() {
+    // Parse the embedded catalogue once.
+    let _ = english_catalog();
+    // Follow the environment by default; prefs may override later.
+    set_locale(detect_system_locale());
+}
+
+/// Translates a source string (French msgid) into the current language.
+/// Returns a `&'static str`: the msgid itself in French, the catalogue entry
+/// in English (or the msgid if no entry exists).
+pub fn gettext(msgid: &'static str) -> &'static str {
+    match locale() {
+        Locale::Fr => msgid,
+        Locale::En => english_catalog()
+            .map(|c| c.gettext(msgid))
+            .filter(|s| *s != msgid)
+            .unwrap_or(msgid),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1949,111 +2055,5 @@ mod tests {
         atomic_text_write(&cible, "contenu").expect("écriture dans un dossier inexistant");
         assert_eq!(std::fs::read_to_string(&cible).unwrap(), "contenu");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-// ─── Internationalisation (gettext, pure Rust) ───────────────────────────────
-
-use gettext::Catalog;
-use std::sync::OnceLock;
-
-/// Interface language supported by the application.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Locale {
-    /// English.
-    #[default]
-    En,
-    /// French.
-    Fr,
-}
-
-impl Locale {
-    /// Short code used in preferences and the system environment.
-    pub fn code(self) -> &'static str {
-        match self {
-            Locale::En => "en",
-            Locale::Fr => "fr",
-        }
-    }
-
-    /// Parses a code; anything that is not `fr*` becomes English.
-    pub fn from_code(code: &str) -> Self {
-        let code = code.trim().to_ascii_lowercase();
-        if code.starts_with("fr") {
-            Locale::Fr
-        } else {
-            Locale::En
-        }
-    }
-}
-
-/// Guesses the language from the environment.
-pub fn detect_system_locale() -> Locale {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(var) {
-            let value = value.to_ascii_lowercase();
-            if value.starts_with("fr") {
-                return Locale::Fr;
-            }
-            if !value.is_empty() && value != "c" && value != "posix" {
-                return Locale::En;
-            }
-        }
-    }
-    Locale::En
-}
-
-/// Embedded English catalogue (compiled .mo).
-static ENGLISH_MO: &[u8] = include_bytes!("../locales/en/LC_MESSAGES/pointimg.mo");
-
-/// Parsed English catalogue, initialised once.
-static ENGLISH_CATALOG: OnceLock<Catalog> = OnceLock::new();
-
-fn english_catalog() -> Option<&'static Catalog> {
-    ENGLISH_CATALOG.get_or_init(|| {
-        Catalog::parse(Cursor::new(ENGLISH_MO)).unwrap_or_else(|_| Catalog::empty())
-    });
-    ENGLISH_CATALOG.get()
-}
-
-static LOCALE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Currently selected interface language.
-pub fn locale() -> Locale {
-    match LOCALE.load(Ordering::Relaxed) {
-        1 => Locale::Fr,
-        _ => Locale::En,
-    }
-}
-
-/// Changes the active language.
-pub fn set_locale(locale: Locale) {
-    LOCALE.store(
-        match locale {
-            Locale::En => 0,
-            Locale::Fr => 1,
-        },
-        Ordering::Relaxed,
-    );
-}
-
-/// Initialises the i18n layer (pure Rust, no system dependencies).
-pub fn init_i18n() {
-    // Parse the embedded catalogue once.
-    let _ = english_catalog();
-    // Follow the environment by default; prefs may override later.
-    set_locale(detect_system_locale());
-}
-
-/// Translates a source string (French msgid) into the current language.
-/// Returns a `&'static str`: the msgid itself in French, the catalogue entry
-/// in English (or the msgid if no entry exists).
-pub fn gettext(msgid: &'static str) -> &'static str {
-    match locale() {
-        Locale::Fr => msgid,
-        Locale::En => english_catalog()
-            .map(|c| c.gettext(msgid))
-            .filter(|s| *s != msgid)
-            .unwrap_or(msgid),
     }
 }
