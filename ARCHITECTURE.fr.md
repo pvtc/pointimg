@@ -161,6 +161,8 @@ La correction gamma conserve le pipeline RGB8 pour Grid, K-means, Voronoi et
 Quadtree, car la simplification en points limite l'intérêt d'une précision plus
 élevée. Le chemin Halftone CMJN utilise toutefois des couvertures `f32` après
 linéarisation, là où la précision influence directement la trame d'encre.
+Les LUT sRGB ⇄ linéaire sont appliquées en parallèle sur les tampons bruts, et
+le décodage d'une source déjà sRGB saute la transformation ICC identité.
 
 ### GUI
 
@@ -342,6 +344,8 @@ sum = SAT[y2][x2] − SAT[y1][x2] − SAT[y2][x1] + SAT[y1][x1]
    - `sensitivity=0` → tout vaut `1.0` (distribution uniforme, variance ignorée)
    - `sensitivity=1` → `density = norm` (redistribution maximale)
 
+Une image vide (`width == 0` ou `height == 0`) rend une carte de densité vide.
+
 **Complexité :** O(W×H) pour la construction des SAT + O(W×H) pour les requêtes.
 **Parallélisme :** construction des SAT par blocs de lignes, requêtes par lignes
 (`par_chunks_mut`, sans division par pixel) et normalisation via `rayon`.
@@ -380,10 +384,13 @@ résultat = min(r_lum × boost,  max_boost × r_max)
 - Zone plate (`local_density → 0`) : `boost` peut atteindre `max_boost`
 - Le `min(…, max_boost × r_max)` empêche les points de devenir illimités
 
-**Cap NN (Voronoï / K-means) :**  
-Dans `build_dots_from_seeds`, le rayon est de plus plafonné à
+**Plafonds au voisin le plus proche :**  
+Dans `build_dots_from_seeds` (Voronoï), le rayon est de plus plafonné à
 `0.8 × (demi-distance au voisin le plus proche)` pour garantir un espace
-visible entre les points même dans les zones creuses.
+visible entre les points même dans les zones creuses. Le quadtree utilise un
+plafond doux à 6× cette distance et K-means à 3× (`soft_cap_radius`) : seuls
+les chevauchements pathologiques sont compressés, sans écraser les points
+ordinaires sur le plafond.
 
 ---
 
@@ -440,7 +447,8 @@ supplémentaire serait un no-op exact, donc le résultat final est inchangé.
 et retournés directement sans re-rendre l'image complète.
 
 **Caractéristique :** regroupe à la fois par proximité spatiale et similarité colorimétrique.
-Peut produire des clusters non-convexes. Pas de cap NN appliqué.
+Peut produire des clusters non-convexes. Les rayons sont plafonnés en douceur à 3× la
+demi-distance au voisin le plus proche (`soft_cap_radius`).
 
 ---
 
@@ -487,19 +495,20 @@ threshold = 800 × (1 − variance_sensitivity × 0.8)
 
 ```
 subdivide(cellule [x,y,w,h]):
-  si w < 2 ou h < 2 → stop
+  si w == 0 ou h == 0 → stop
   calculer couleur_moyenne et variance de la cellule via les SATs
   (expansion exacte en entiers : Σ(p−a)² = Σp² − 2a·Σp + n·a²)
-  si variance < threshold  OU  taille ≤ min_cell:
+  si w == 1 ou h == 1 ou variance < threshold  OU  w ≤ min_cell ou h ≤ min_cell:
       émettre un point au centre
-      local_density = min(min(w,h) / img_min, 1.0)
-      rayon = radius_for_dot(lum, local_density, img_min, params)
+      local_density = clamp(sqrt(variance / threshold), 0, 1)
+      rayon = max(radius_for_dot(lum, local_density, img_min, params), 1.0)
   sinon:
       subdiviser en 4 quarts et récursion
 ```
 
-La `local_density` est déduite de la taille relative de la cellule :
-une grande cellule (zone plate) → `local_density` faible → grand point.
+La `local_density` suit le contraste mesuré de la feuille (`normalized_local_density`) :
+une cellule plate → `local_density` faible → grand point ; une feuille très contrastée
+née du seuil `min_cell` sature à 1. La taille de la cellule ne pilote plus le boost.
 
 **Caractéristique :** pas de carte de densité explicite. S'adapte directement au contraste
 local. Zones plates → une cellule, un gros point. Zones détaillées → cellules minuscules,
@@ -530,8 +539,15 @@ recherche(nœud):
     mettre à jour best avec la distance du seed du nœud
     déterminer quel côté du plan de division la requête est
     rechercher le côté proche en premier
-    si distance_au_plan_de_division² < best_dist → rechercher le côté lointain
+    si distance_au_plan_de_division² < best_dist
+       ou (== best_dist et plus petit index du sous-arbre lointain < best index)
+       ou la distance au plan est NaN → rechercher le côté lointain
 ```
+
+Chaque nœud mémorise le plus petit index de son sous-arbre (`min_idx`) : le
+départage par plus petit index reste exact sans rebalayer les graines
+dupliquées sur le plan. Le tri utilise `total_cmp`, donc une coordonnée non
+finie est ordonnée au lieu de paniquer.
 
 **Complexité effective :** O(log k) par requête, O(W×H × log k) par itération.
 
@@ -539,8 +555,8 @@ recherche(nœud):
 closure de distance sur les indices des seeds, plus les facteurs d'échelle
 `norm_x`/`norm_y` qui convertissent les pixels de la grille en unités spatiales
 de la distance (ex. coords K-means normalisées). Les égalités sont départagées
-par le plus petit index, comme `Iterator::min_by` — bit-à-bit identique au
-balayage naïf.
+par le plus petit index grâce au même élagage `min_idx`, comme `Iterator::min_by`
+— bit-à-bit identique au balayage naïf.
 
 > **Note :** l'implémentation précédente utilisait une grille de hachage 2D avec
 > recherche en anneaux concentriques (O(√k) en moyenne). Elle a été remplacée

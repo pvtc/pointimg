@@ -155,9 +155,9 @@ pointimg/
 
 When compiled with `--features gpu` and `POINTIMG_GPU=1`,
 `compute_density_map` dispatches a WGSL compute shader with one invocation per
-pixel. It computes the 9×9 local RGB variance directly in parallel, then the
-CPU performs the same global normalization curve as the SAT path. This is a
-real GPU compute path, not a CPU thread wrapper.
+pixel. It computes the 9×9 local luminance variance directly in parallel, then
+the CPU performs the same global normalization curve as the SAT path. This is
+a real GPU compute path, not a CPU thread wrapper.
 
 The shader uses centered deltas (`x - reference_pixel`) rather than
 `E[x²] - E[x]²` on raw 8-bit values to avoid f32 cancellation on uniform
@@ -486,15 +486,13 @@ in O(1) via 4 reads in each SAT:
 sum = SAT[y2][x2] − SAT[y1][x2] − SAT[y2][x1] + SAT[y1][x1]
 ```
 
-1. Calculate variance per R, G, B channel:
+1. Compute the local variance of luminance (one channel, the same weighted sum
+   as `util::luminance`: `l = 0.2126·R + 0.7152·G + 0.0722·B`):
    ```
-   var_c = sum_sq_c/n  −  (sum_c/n)²
+   mean = sum_l / n
+   raw  = max(sum_l2 / n − mean², 0)
    ```
-2. Average the three variances:
-   ```
-   raw = (var_R + var_G + var_B) / 3
-   ```
-3. Normalize across entire image (`max_var = max(all raw, 1e-6)`):
+2. Normalize across the entire image (`max_var = max(all raw, 1e-6)`):
    ```
    norm = sqrt(raw / max_var)       ∈ [0, 1]
    ```
@@ -505,12 +503,14 @@ sum = SAT[y2][x2] − SAT[y1][x2] − SAT[y2][x1] + SAT[y1][x1]
    > contrast on nearly-uniform images. On a solid image, `max_var=0`
    > → epsilon → `norm=0` → `density=0.3` (with `sensitivity=0.7`), which is correct.
 
-4. Blend with `variance_sensitivity`:
+3. Blend with `variance_sensitivity`:
    ```
    density[px] = 1 - sensitivity × (1 - norm)
    ```
    - `sensitivity=0` → everything is `1.0` (uniform distribution, variance ignored)
    - `sensitivity=1` → `density = norm` (maximum redistribution)
+
+An empty image (`width == 0` or `height == 0`) returns an empty density map.
 
 **Complexity:** O(W×H) for SAT construction + O(W×H) for queries.
 **Parallelism:** SAT construction in row blocks, row-major queries
@@ -549,10 +549,12 @@ result = min(r_lum × boost,  max_boost × r_max)
 - Flat zone (`local_density → 0`): `boost` can reach `max_boost`
 - The `min(…, max_boost × r_max)` prevents dots from becoming unlimited
 
-**NN Cap (Voronoi / K-means):**  
-In `build_dots_from_seeds`, the radius is additionally capped to
+**Nearest-neighbour caps:**  
+In `build_dots_from_seeds` (Voronoi), the radius is additionally capped to
 `0.8 × (half-distance to nearest neighbor)` to guarantee visible spacing
-between dots even in sparse zones.
+between dots even in sparse zones. Quadtree uses a soft cap at 6× that
+distance and K-means a soft cap at 3× (`soft_cap_radius`), which compresses
+only pathological overlaps without flattening ordinary dots onto the cap.
 
 ---
 
@@ -607,7 +609,8 @@ exact no-op, so the final result is unchanged.
 and returned directly without re-rendering the complete image.
 
 **Characteristic:** groups by both spatial proximity and color similarity.
-Can produce non-convex clusters. No NN cap applied.
+Can produce non-convex clusters. Radii are softly capped at 3× the half
+nearest-neighbour distance (`soft_cap_radius`).
 
 ---
 
@@ -653,19 +656,21 @@ threshold = 800 × (1 − variance_sensitivity × 0.8)
 
 ```
 subdivide(cell [x,y,w,h]):
-  if w < 2 or h < 2 → stop
+  if w == 0 or h == 0 → stop
   calculate average_color and variance of cell via the SATs
   (exact integer expansion: Σ(p−a)² = Σp² − 2a·Σp + n·a²)
-  if variance < threshold  OR  size ≤ min_cell:
+  if w == 1 or h == 1 or variance < threshold  OR  w ≤ min_cell or h ≤ min_cell:
       emit a point at center
-      local_density = min(min(w,h) / img_min, 1.0)
-      radius = radius_for_dot(lum, local_density, img_min, params)
+      local_density = clamp(sqrt(variance / threshold), 0, 1)
+      radius = max(radius_for_dot(lum, local_density, img_min, params), 1.0)
   else:
       subdivide into 4 quadrants and recurse
 ```
 
-`local_density` is inferred from the cell's relative size:
-a large cell (flat zone) → low `local_density` → large dot.
+`local_density` follows the measured contrast of the leaf (`normalized_local_density`):
+a flat cell gets a low `local_density` and therefore a large dot, while a
+high-contrast leaf created by reaching `min_cell` saturates at 1. Cell size
+itself no longer drives the boost.
 
 **Characteristic:** no explicit density map. Adapts directly to local contrast.
 Flat zones → one cell, one large dot. Detailed zones → tiny cells,
@@ -695,16 +700,24 @@ search(node):
     update best with node's seed distance
     determine which side of the split plane the query is on
     search near side first
-    if split_plane_distance² < best_dist → search far side
+    if split_plane_distance² < best_dist
+       or (== best_dist and far subtree min index < best index)
+       or split distance is NaN → search far side
 ```
+
+Each node stores the smallest seed index of its subtree (`min_idx`), so the
+smallest-index tie-break stays exact without rescanning duplicate seeds on the
+plane. The tree is sorted with `total_cmp`, so a non-finite seed coordinate
+sorts instead of panicking.
 
 **Effective complexity:** O(log k) per query, O(W×H × log k) per iteration.
 
 **`nearest_by` (K-means variant):** same kd-tree traversal but with a
 distance closure over seed indices, plus `norm_x`/`norm_y` scale factors
 that convert grid pixels into the distance's spatial units (e.g. normalized
-K-means coordinates). Ties resolve to the smallest seed index, matching
-`Iterator::min_by` semantics — bit-identical to the naive full scan.
+K-means coordinates). Ties resolve to the smallest seed index through the same
+`min_idx` pruning, matching `Iterator::min_by` semantics — bit-identical to
+the naive full scan.
 
 > **Note:** the previous implementation used a 2D hash grid with concentric
 > ring search (O(√k) average). It was replaced by the kd-tree for better
@@ -748,25 +761,24 @@ eliminating the staircase aliasing of the previous all-or-nothing test. The dot
 center is kept as `f32` (sub-pixel position), so small dots and slight offsets
 never snap to integer coordinates.
 
-**Dithering (`floyd_steinberg`):** when `palette_size` is set and `dithering`
-is true, the rendered RGB buffer is post-quantified: each pixel is replaced
-by its nearest palette entry and the error (original − quantized) is
-distributed to the next-right, next-row-left, next-row-center, and
-next-row-right pixels with weights 7/16, 3/16, 5/16, 1/16. The palette
-centers come from the same k-means as the `quantize_dots` path
-(`compute_palette_centers`), but the dithering writes pixels directly instead
-of snapping individual dots. The result is a classic "offset print" look
-where the strategy averages out to the original intent. When `dithering` is
-false, the previous path (`quantize_dots`) is used unchanged (each dot takes
-the nearest palette center).
+**Dithering:** when `palette_size` is set and `dithering` is not `Off`, the
+rendered RGB buffer is post-quantized with Floyd-Steinberg, Riemersma or the
+ordered Bayer 4×4/8×8 screens (see §10.4 for the algorithms and their
+properties). The palette centers come from the same k-means as the
+`quantize_dots` path (`quantize_palette_centers`), while the dithering writes
+pixels directly instead of snapping individual dots. Without dithering,
+`quantize_dots` assigns each dot its nearest palette center. Floyd-Steinberg
+and Riemersma read and write contiguous raw row slices.
 
 **Gamma correction (`gamma.rs`):** when `gamma_correct` is true, the source
 image is linearized via a 256-entry sRGB→linéaire LUT, the entire pipeline
 runs on the linearized buffer (so averages become perceptually correct), and
 the result is re-encoded to sRGB via the inverse LUT before being returned.
 This avoids the "mud" midtones of mixed black/white averages (sRGB average
-127 vs the perceptually-correct ~188 in linear space). Previews emitted to
-the GUI callback are also re-encoded so they remain displayable.
+127 vs the perceptually-correct ~188 in linear space). The LUT mappings run in
+parallel over the raw buffers (every pixel is independent, so the result is
+unchanged). Previews emitted to the GUI callback are also re-encoded so they
+remain displayable.
 
 ```rust
 pub enum DotShape {

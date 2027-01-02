@@ -7,6 +7,119 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Gamma lookups in parallel on raw buffers**: `map_image`,
+  `map_rgba_image_rgb` and `srgb_to_linear_f32_image` no longer walk the image
+  with per-pixel `get_pixel`/`put_pixel` calls. Every pixel is independent, so
+  the mappings run in parallel on contiguous byte/f32 slices with a bit-for-bit
+  identical result. The sRGB → linear f32 conversion used by the gamma-corrected
+  CMYK halftone also reads a 256-entry LUT instead of calling `powf` for every
+  channel. Measured on a 1024×1024 image: `srgb_to_linear_image` 1.18 ms →
+  0.35 ms, `linear_to_srgb_image` 1.06 ms → 0.27 ms, `srgb_to_linear_f32_image`
+  15.45 ms → 0.49 ms.
+- **sRGB decoding skips the identity ICC transform**: with `--input-profile auto`
+  and no embedded profile, or an explicit `srgb`, `decode_to_srgb` returns the
+  decoded image directly instead of running a sRGB → sRGB moxcms transform and
+  allocating its f32 buffers. Measured on a 2048×2048 sRGB PNG: 52.5 ms →
+  21.0 ms, matching `image::open`. `was_converted` is also no longer reported
+  as true when an embedded profile is ignored because `srgb` was requested.
+- **Raw-buffer image conversions and shared alpha table**: `flatten_rgba_on_bg`,
+  `rgb_to_rgba_opaque` and the non-alpha RGBA encoder run in parallel over raw
+  slices instead of per-pixel `get_pixel`/`put_pixel` calls;
+  `extension_preserves_alpha` and `format_preserves_alpha` now share one
+  extension list. Measured on 1024×1024: `flatten_rgba_on_bg` 6.13 ms →
+  1.25 ms, `rgb_to_rgba_opaque` 1.02 ms → 0.22 ms.
+- **Palette quantization deduplicated and parallelized**: `quantize_dots`
+  computes the nearest center once per unique color (and returns early when the
+  unique colors already fit the palette), while `compute_centers` parallelizes
+  its per-color center search. The result stays bit-for-bit identical. Measured
+  on 20 000 dots with 256 unique colors over 16 palette colors: 1.67 ms →
+  0.72 ms; with a 256-color palette (no reduction needed): 24.05 ms → 0.22 ms.
+- **Halftone separation**: CMYK separation walks the image buffer instead of
+  recomputing `idx % width` / `idx / width` for every pixel, and dominant-color
+  separation computes each unique color's coverage once instead of per pixel.
+  Bit-for-bit identical. Measured on 1024×1024: CMYK dots 16.0 ms → 14.2 ms,
+  dominant-6 dots 94.2 ms → 79.9 ms.
+- **Dithering scanners on raw rows**: Floyd-Steinberg and Riemersma read and
+  write contiguous row slices instead of per-pixel `get_pixel`/`put_pixel`; the
+  output stays bit-for-bit identical.
+- **New benchmarks**: `gamma/grid-gamma` and `rgba/palette-riemersma` in
+  `benches/filter.rs` cover the optimized paths.
+
+### Fixed
+
+- **kd-tree tie-breaking with duplicate seeds**: `SeedGrid::nearest` and
+  `nearest_by` pruned the far subtree when the split-plane distance equalled
+  the current best (`<` instead of `<=`), so with seeds sharing a position
+  (e.g. more requested points than pixels) a smaller index on the far side
+  could be skipped, breaking the documented "smallest index wins" contract
+  (the test reproduced index 1 instead of 0). The tie is now only pruned when
+  the far subtree cannot contain a smaller index, which keeps duplicate clouds
+  fast.
+- **Non-finite seeds**: `SeedGrid` sorted with `partial_cmp(...).unwrap()`,
+  which panicked on NaN seed coordinates; it now uses `total_cmp` and searches
+  both sides of a NaN split.
+- **Cancellation at entry**: `apply_with_progress`,
+  `apply_with_iteration_counts`, `compute_dots_with_iteration_counts` and
+  `apply_rgba_with_iterations` now check the cancel token before doing any work
+  (including gamma linearization). A pre-cancelled call with `iterations = 0`
+  used to run to completion and return `Ok` instead of `Cancelled`.
+- **Empty images**: `compute_density_map`/`compute_density_map_cpu` no longer
+  panic on a zero-width image (`par_chunks_mut(0)`), and the public renderers
+  (`render_rgba`, `render_halftone`) return an empty image for zero dimensions
+  instead of panicking; `importance_sample` returns no seeds for an empty image.
+- **egui recent images list**: `InterfacePrefs::push_recent` collected the ten
+  existing slots with `collect::<Option<Vec<_>>>()`, which returns `None` as
+  soon as one slot is empty. Since the list is normally shorter than ten, every
+  push started from an empty list and erased all previous entries
+  (`unwrap_or_default()`). It now reads the present entries like `recent()`
+  does, keeps them, deduplicates, and caps at `MAX_RECENT`; covered by a
+  regression test over a partially filled list and a reload from disk.
+- **GTK comparison crash on narrow content**: the wipe cursor used
+  `(total_w * split).clamp(1.0, total_w - 1.0)`, which panics when
+  `total_w < 2.0` (a one-pixel-wide preview: very narrow image, or the 2 %
+  zoom). `split_cursor_x` now keeps the cursor inside the content only when a
+  one-pixel margin fits, and handles the narrow cases without clamping.
+- **Stale density map after changing variance sensitivity**: egui only set
+  `density_pending` and GTK only queued the change, so pressing Recalculate
+  before the debounce ended reused a cached density map computed with the old
+  sensitivity and marked the result final. egui now calls `invalidate_density`
+  (generation bump, cancel token, slot cleared) as soon as the slider moves,
+  and GTK's `queue_density` clears `density_data`/`density_scale` and bumps the
+  density generation/cancel token immediately.
+- **egui: selecting Halftone left the ink mode at `Off`**: the algorithm combo
+  now calls the shared `frontend::ensure_halftone_mode`, which selects the
+  classic CMYK rosette (15°/75°/0°/45°) like GTK does, instead of failing
+  validation with "l'algorithme Halftone nécessite un mode cmyk ou dominant".
+- **egui: finalization loop after a failed compute**: a failed preview left
+  the previous result in place, so `finish_pending_compute` kept scheduling the
+  automatic full-resolution pass, which failed again indefinitely. A
+  `compute_failed` flag, set by `collect_errors` and cleared by `start_compute`,
+  now stops the retry and keeps the error status instead of replacing it with
+  "Aperçu calculé — finalisation en cours…".
+- **GTK: changing preview quality during a full pass was ignored**: the quality
+  handler now uses `State::set_quality`, which clears `final_pass` and removes
+  the pending finalization timer, matching egui's `set_quality`.
+- **egui: Stop/Esc ignored while a debounce or finalization was pending**:
+  `cancel_compute` returned immediately when no worker was running. It now
+  cancels the pending debounce, the automatic finalization and the density
+  recomputation (same behavior as GTK's `cancel_compute`).
+- **Clipboard embedded the transparency checkerboard**: copying a transparent
+  render went through the display composite in both interfaces, so the pasted
+  image was opaque with a grey checker. The clipboard now receives RGBA pixels
+  with their alpha (`rgba_to_color_image` in egui;
+  `rgba_to_texture`/`rgba_clipboard_bytes` in GTK), while the checkerboard
+  remains for the on-screen previews.
+- **egui: preset list could not leave "Personnalisé"**: the name list only
+  applied a preset when `current.is_some()`, so selecting an entry while
+  customized was silently ignored. The condition is removed; the explicit
+  "Personnalisé" entry remains a no-op.
+- **Documentation**: the filter module said "Four partitioning algorithms"
+  while listing five; `ARCHITECTURE.md`/`ARCHITECTURE.fr.md` now describe the
+  luminance-only density map, the quadtree contrast-based density, the
+  quadtree/k-means nearest-neighbour caps and the kd-tree tie-breaking.
+
 ## [0.3.0] - 2026-12-22
 
 ### Changed

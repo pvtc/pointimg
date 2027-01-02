@@ -7,6 +7,131 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Modifié
+
+- **Lookups gamma en parallèle sur les tampons bruts** : `map_image`,
+  `map_rgba_image_rgb` et `srgb_to_linear_f32_image` ne parcourent plus l'image
+  pixel par pixel avec `get_pixel`/`put_pixel`. Chaque pixel étant
+  indépendant, les transformations tournent en parallèle sur des tranches
+  contiguës d'octets/`f32`, avec un résultat identique bit à bit. La
+  conversion sRGB → linéaire `f32` du halftone CMJN gamma utilise aussi une
+  LUT de 256 entrées au lieu d'appeler `powf` par canal. Mesuré sur une image
+  1024×1024 : `srgb_to_linear_image` 1,18 ms → 0,35 ms, `linear_to_srgb_image`
+  1,06 ms → 0,27 ms, `srgb_to_linear_f32_image` 15,45 ms → 0,49 ms.
+- **Décodage sRGB : saut de la transformation ICC identité** : avec
+  `--input-profile auto` sans profil embarqué, ou un `srgb` explicite,
+  `decode_to_srgb` rend directement l'image décodée au lieu d'exécuter une
+  transformation moxcms sRGB → sRGB et d'allouer ses tampons `f32`. Mesuré sur
+  un PNG sRGB 2048×2048 : 52,5 ms → 21,0 ms, comme `image::open`.
+  `was_converted` n'est plus vrai quand un profil embarqué est ignoré parce que
+  `srgb` a été demandé.
+- **Conversions d'images sur tampons bruts et table alpha mutualisée** :
+  `flatten_rgba_on_bg`, `rgb_to_rgba_opaque` et l'encodeur RGBA sans alpha
+  tournent en parallèle sur des tranches brutes au lieu d'appels
+  `get_pixel`/`put_pixel` par pixel ; `extension_preserves_alpha` et
+  `format_preserves_alpha` partagent une seule liste d'extensions. Mesuré en
+  1024×1024 : `flatten_rgba_on_bg` 6,13 ms → 1,25 ms, `rgb_to_rgba_opaque`
+  1,02 ms → 0,22 ms.
+- **Quantification de palette dédupliquée et parallélisée** : `quantize_dots`
+  calcule le centre le plus proche une seule fois par couleur unique (et sort
+  tôt quand les couleurs uniques tiennent déjà dans la palette), tandis que
+  `compute_centers` parallélise la recherche par couleur. Le résultat reste
+  identique bit à bit. Mesuré sur 20 000 dots à 256 couleurs uniques pour une
+  palette de 16 : 1,67 ms → 0,72 ms ; pour une palette de 256 (aucune
+  réduction nécessaire) : 24,05 ms → 0,22 ms.
+- **Séparation halftone** : la séparation CMJN parcourt le tampon d'image au
+  lieu de recalculer `idx % width` / `idx / width` par pixel, et la séparation
+  en couleurs dominantes calcule la couverture de chaque couleur unique une
+  fois au lieu de la répéter par pixel. Identique bit à bit. Mesuré en
+  1024×1024 : dots CMJN 16,0 ms → 14,2 ms, dots dominant-6 94,2 ms → 79,9 ms.
+- **Scanners de dithering sur lignes brutes** : Floyd-Steinberg et Riemersma
+  lisent et écrivent des tranches de ligne contiguës au lieu d'appels
+  `get_pixel`/`put_pixel` par pixel ; la sortie reste identique bit à bit.
+- **Nouveaux benchmarks** : `gamma/grid-gamma` et `rgba/palette-riemersma` dans
+  `benches/filter.rs` couvrent les chemins optimisés.
+
+### Corrigé
+
+- **Départage du kd-tree avec des graines dupliquées** : `SeedGrid::nearest` et
+  `nearest_by` élaguaient le sous-arbre lointain quand la distance au plan de
+  séparation égalait le meilleur courant (`<` au lieu de `<=`) : avec des
+  graines partageant une position (par exemple plus de points demandés que de
+  pixels), un indice plus petit du côté lointain pouvait être sauté, violant le
+  contrat « le plus petit index gagne » (le test reproduisait l'indice 1 au
+  lieu de 0). L'égalité n'est désormais élaguée que si le sous-arbre lointain
+  ne peut pas contenir un indice plus petit, ce qui garde les nuages de
+  doublons rapides.
+- **Graines non finies** : `SeedGrid` triait avec `partial_cmp(...).unwrap()`,
+  qui paniquait sur des coordonnées de graine NaN ; il utilise désormais
+  `total_cmp` et explore les deux côtés d'une séparation NaN.
+- **Annulation dès l'entrée** : `apply_with_progress`,
+  `apply_with_iteration_counts`, `compute_dots_with_iteration_counts` et
+  `apply_rgba_with_iterations` vérifient le jeton d'annulation avant tout
+  travail (y compris la linéarisation gamma). Un appel déjà annulé avec
+  `iterations = 0` allait au bout et rendait `Ok` au lieu de `Cancelled`.
+- **Images vides** : `compute_density_map`/`compute_density_map_cpu` ne
+  paniquent plus sur une image de largeur nulle (`par_chunks_mut(0)`), et les
+  rendus publics (`render_rgba`, `render_halftone`) rendent une image vide pour
+  des dimensions nulles au lieu de paniquer ; `importance_sample` ne produit
+  aucune graine sur une image vide.
+- **Liste des images récentes d'egui** : `InterfacePrefs::push_recent`
+  collectait les dix emplacements existants avec
+  `collect::<Option<Vec<_>>>()`, qui rend `None` dès qu'un emplacement est
+  vide. Comme la liste est normalement plus courte que dix, chaque ajout
+  repartait d'une liste vide et effaçait toutes les entrées précédentes
+  (`unwrap_or_default()`). Elle lit désormais les entrées présentes comme
+  `recent()`, les conserve, déduplique et plafonne à `MAX_RECENT` ; couvert par
+  un test de régression sur une liste partiellement remplie et un rechargement
+  depuis le disque.
+- **Plantage de la comparaison GTK sur un contenu étroit** : le curseur de
+  balayage utilisait `(total_w * split).clamp(1.0, total_w - 1.0)`, qui panique
+  quand `total_w < 2.0` (aperçu large d'un pixel : image très étroite, ou zoom
+  minimum à 2 %). `split_cursor_x` ne borne le curseur à un pixel des bords que
+  lorsqu'il y a la place, et ne clampe plus la plage invalide.
+- **Carte de densité périmée après changement de la sensibilité variance** :
+  egui ne faisait que positionner `density_pending` et GTK mettait seulement la
+  demande en file ; un « Recalculer » avant la fin du debounce réutilisait donc
+  la carte en cache calculée avec l'ancienne sensibilité et marquait le résultat
+  comme final. egui appelle désormais `invalidate_density` (incrément de
+  génération, jeton d'annulation, slot vidé) dès que le curseur bouge, et
+  `queue_density` côté GTK vide `density_data`/`density_scale` et incrémente
+  immédiatement la génération et le jeton d'annulation.
+- **egui : choisir Halftone laissait le mode d'encrage à `Off`** : la liste
+  d'algorithmes appelle maintenant le helper partagé
+  `frontend::ensure_halftone_mode`, qui sélectionne la rosette CMJN classique
+  (15°/75°/0°/45°) comme GTK, au lieu d'échouer à la validation
+  (« l'algorithme Halftone nécessite un mode cmyk ou dominant »).
+- **egui : boucle de finalisation après un calcul en échec** : un aperçu échoué
+  laissait le résultat précédent en place, si bien que
+  `finish_pending_compute` replanifiait sans fin la passe pleine résolution
+  automatique, qui échouait à nouveau. Un drapeau `compute_failed`, positionné
+  par `collect_errors` et remis à zéro par `start_compute`, arrête la boucle et
+  conserve le statut d'erreur au lieu de l'écraser par « Aperçu calculé —
+  finalisation en cours… ».
+- **GTK : changer la qualité pendant une passe pleine résolution était ignoré**
+  : le handler de qualité passe par `State::set_quality`, qui remet
+  `final_pass` à faux et retire le minuteur de finalisation en attente, comme
+  `set_quality` côté egui.
+- **egui : Stop/Échap ignorait un debounce ou une finalisation en attente** :
+  `cancel_compute` sortait immédiatement si aucun worker ne tournait. Elle
+  annule désormais le debounce en attente, la finalisation automatique et le
+  recalcul de densité, avec le même comportement que `cancel_compute` côté GTK.
+- **Le presse-papiers contenait le damier de transparence** : copier un rendu
+  transparent passait par le composite d'affichage des deux interfaces, donc
+  l'image collée était opaque avec un damier gris. Le presse-papiers reçoit
+  maintenant les pixels RGBA avec leur alpha (`rgba_to_color_image` en egui ;
+  `rgba_to_texture`/`rgba_clipboard_bytes` en GTK), le damier restant réservé
+  aux aperçus à l'écran.
+- **egui : la liste de presets ne permettait pas de quitter « Personnalisé »**
+  : elle n'appliquait un preset que si `current.is_some()`, donc sélectionner
+  une entrée en état personnalisé était ignoré silencieusement. La condition
+  est supprimée ; l'entrée explicite « Personnalisé » reste sans effet.
+- **Documentation** : le module filtre annonçait « Four partitioning
+  algorithms » tout en en listant cinq ; `ARCHITECTURE.md`/`ARCHITECTURE.fr.md`
+  décrivent maintenant la carte de densité calculée sur la luminance seule, la
+  densité du quadtree fondée sur le contraste, les plafonds de voisinage du
+  quadtree et de k-means, et le départage du kd-tree.
+
 ## [0.3.0] - 2026-12-22
 
 ### Modifié
