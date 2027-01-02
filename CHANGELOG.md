@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Halftone channels and CMYK separation in parallel**: every ink channel is
+  now screened in its own rayon task (`screen_channels`), and the CMYK
+  separation runs over rows in parallel. The dot order is preserved (channel
+  order, then generation order), so the result is bit-for-bit identical
+  (pinned by `parallel_channel_screening_preserves_channel_and_dot_order`).
+  Measured on 1024×1024: CMYK dots 15.4 ms → 3.8 ms and `apply` 19.0 ms →
+  8.0 ms; dominant-6 dots 73.9 ms → 55.8 ms and `apply` 80.4 ms → 59.9 ms.
+- **Dominant-color k-means on unique colors**: the per-iteration accumulation
+  sums each unique color weighted by its pixel count (exact integer f64 sums,
+  so bit-identical) with a deterministic parallel reduction instead of folding
+  every pixel, and the color map uses a small FNV-1a hasher instead of SipHash.
+  On the 1024×1024 benchmark, `unique_pixel_colors` drops from ~30 ms to
+  ~14 ms.
+- **Row-slice scans for seeds and grid cells**: `build_dots_from_seeds`,
+  `util::pixel_sum` and `density::zone_density` walk contiguous row slices
+  instead of calling `get_pixel` per pixel.
+
 - **Gamma lookups in parallel on raw buffers**: `map_image`,
   `map_rgba_image_rgb` and `srgb_to_linear_f32_image` no longer walk the image
   with per-pixel `get_pixel`/`put_pixel` calls. Every pixel is independent, so

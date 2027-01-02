@@ -9,6 +9,24 @@ et ce projet adhère au [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Modifié
 
+- **Canaux halftone et séparation CMJN en parallèle** : chaque canal d'encre
+  est désormais tramé dans sa propre tâche rayon (`screen_channels`), et la
+  séparation CMJN traite les lignes en parallèle. L'ordre des dots est
+  conservé (ordre des canaux puis ordre de génération), donc le résultat est
+  identique bit à bit (vérifié par
+  `parallel_channel_screening_preserves_channel_and_dot_order`). Mesuré en
+  1024×1024 : dots CMJN 15,4 ms → 3,8 ms et `apply` 19,0 ms → 8,0 ms ;
+  dots dominant-6 73,9 ms → 55,8 ms et `apply` 80,4 ms → 59,9 ms.
+- **k-means des couleurs dominantes sur les couleurs uniques** : l'accumulation
+  de chaque itération somme chaque couleur unique pondérée par son nombre de
+  pixels (sommes entières exactes en f64, donc identiques bit à bit) avec une
+  réduction parallèle déterministe au lieu de parcourir chaque pixel, et la
+  table des couleurs utilise un petit hasher FNV-1a au lieu de SipHash. Sur le
+  benchmark 1024×1024, `unique_pixel_colors` passe d'environ 30 ms à 14 ms.
+- **Parcours par tranches de lignes** : `build_dots_from_seeds`,
+  `util::pixel_sum` et `density::zone_density` lisent des tranches de ligne
+  contiguës au lieu d'appeler `get_pixel` par pixel.
+
 - **Lookups gamma en parallèle sur les tampons bruts** : `map_image`,
   `map_rgba_image_rgb` et `srgb_to_linear_f32_image` ne parcourent plus l'image
   pixel par pixel avec `get_pixel`/`put_pixel`. Chaque pixel étant

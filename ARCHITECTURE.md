@@ -294,15 +294,20 @@ L'algorithme `--halftone` active un pipeline alternatif (bypass `algorithm`):
 
 1. **Séparation en N canaux d'encre** — `Cmyk` produit Cyan=`[0,255,255]`,
    Magenta=`[255,0,255]`, Yellow=`[255,255,0]`, Black=`[0,0,0]` à angles
-   `15° / 75° / 0° / 45°`. `Dominant { n, .. }` lance un k-means sur les pixels
-   source pour trouver N couleurs et distribue les angles à `base + i × 180°/n`.
+   `15° / 75° / 0° / 45°` ; la séparation parcourt les lignes en parallèle.
+   `Dominant { n, .. }` lance un k-means sur les pixels source pour trouver N
+   couleurs et distribue les angles à `base + i × 180°/n`. Les couleurs sont
+   dédupliquées et le k-means accumule par couleur unique pondérée par son
+   nombre de pixels (sommes entières exactes, réduction parallèle déterministe).
 2. **Coverage par canal** — pour chaque pixel, l'encre i reçoit un coverage ∈ [0,1]
    (formule CMYK standard + UCR pour CMYK ; similarité au centre le plus proche
    pour dominant).
 3. **Screening** — `Am` place une grille rotationnée à l'angle du canal et émet
    un dot par intersection, rayon proportionnel au coverage moyenné dans un disque
    de rayon `step/2`. `Fm` accepte stochastiquement chaque dot de la grille avec
-   probabilité = coverage (densité variable, rayon quasi constant).
+   probabilité = coverage (densité variable, rayon quasi constant). Les canaux
+   sont tramés en parallèle (`screen_channels`) puis rassemblés dans l'ordre des
+   canaux, ce qui conserve exactement l'ordre global des dots.
 4. **Compositeur multiply** — `render_halftone` part d'un papier blanc (ou
    `bg_color` si non-transparent) et applique chaque dot en mode multiply
    (transmission mask) — soustractif, commutatif: Magenta + Jaune = Rouge.
