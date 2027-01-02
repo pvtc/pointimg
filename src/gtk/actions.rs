@@ -227,10 +227,20 @@ fn schedule_finalize(state: &Rc<RefCell<State>>, widgets: &Rc<Widgets>) {
 }
 
 /// Marks the density map dirty; the shared filter debounce starts it later.
+///
+/// The cached map is invalidated immediately (and any in-flight density
+/// worker is rejected through the generation): a compute launched before the
+/// debounce ends must not reuse a map computed with the previous variance.
 pub(crate) fn queue_density(state: &Rc<RefCell<State>>) {
-    if state.borrow().src_rgb.is_some() {
-        state.borrow_mut().density_pending = true;
+    if state.borrow().src_rgb.is_none() {
+        return;
     }
+    let mut st = state.borrow_mut();
+    st.density_pending = true;
+    st.density_data = None;
+    st.density_scale = 0.0;
+    st.density_generation.fetch_add(1, Ordering::AcqRel);
+    st.density_cancel.store(true, Ordering::SeqCst);
 }
 
 /// Prepares the worker input without blocking the GTK thread on a resize.
@@ -1165,14 +1175,22 @@ mod tests {
         assert!(!state.borrow().density_pending, "aucune image chargée");
 
         state.borrow_mut().src_rgb = Some(Arc::new(RgbImage::new(8, 6)));
+        state.borrow_mut().density_data = Some(Arc::new(vec![0.5; 48]));
+        state.borrow_mut().density_scale = 1.0;
         queue_density(&state);
         queue_density(&state);
         assert!(state.borrow().density_pending);
+        assert!(
+            state.borrow().density_data.is_none(),
+            "le cache de densité doit être invalidé dès le changement de sensibilité"
+        );
+        assert_eq!(state.borrow().density_scale, 0.0);
         assert_eq!(
             state.borrow().density_generation.load(Ordering::Acquire),
-            0,
-            "aucun worker ne doit être lancé avant le debounce"
+            2,
+            "chaque changement invalide les anciens workers, aucun worker n'est lancé avant le debounce"
         );
+        assert!(state.borrow().density_cancel.load(Ordering::SeqCst));
     }
 
     #[test]

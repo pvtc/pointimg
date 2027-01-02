@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui;
 
 use super::App;
-use super::convert::rgba_to_color_image_checker;
+use super::convert::rgba_to_color_image;
 use super::io;
 use crate::SaveResultSlot;
 use pointimg::filter;
@@ -117,7 +117,7 @@ impl App {
     pub(crate) fn copy_to_clipboard(&mut self, ctx: &egui::Context) {
         let image = {
             let guard = self.result.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().map(|img| rgba_to_color_image_checker(img))
+            guard.as_ref().map(|img| rgba_to_color_image(img))
         };
         let Some(image) = image else {
             self.notify(frontend::msg::nothing_to_copy());

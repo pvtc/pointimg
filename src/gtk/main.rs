@@ -362,6 +362,21 @@ impl State {
         self.quality.is_full() || self.final_pass
     }
 
+    /// Changes the preview quality. A new mode cancels any pending automatic
+    /// finalization and returns to the chosen resolution even if a full pass
+    /// was running (same behavior as the egui `set_quality`).
+    pub fn set_quality(&mut self, quality: Quality) -> bool {
+        if self.quality == quality {
+            return false;
+        }
+        self.quality = quality;
+        self.final_pass = false;
+        if let Some(id) = self.finalize_pending.take() {
+            id.remove();
+        }
+        true
+    }
+
     /// Full source shared with the compute workers.
     ///
     /// Downsampling is deliberately performed inside the worker: resizing a
@@ -612,6 +627,35 @@ mod tests {
             "the cancellation handler closes the worker"
         );
         assert!(!state.can_export_result());
+    }
+
+    #[test]
+    fn quality_change_cancels_a_running_full_pass() {
+        let mut state = test_state();
+        state.quality = Quality::Half;
+        state.final_pass = true;
+        assert!(state.set_quality(Quality::Quarter));
+        assert_eq!(state.quality, Quality::Quarter);
+        assert!(!state.final_pass, "le mode rapide doit reprendre la main");
+        assert!(
+            !state.set_quality(Quality::Quarter),
+            "même qualité : aucun changement"
+        );
+    }
+
+    #[test]
+    fn clipboard_rgba_bytes_keep_transparency() {
+        let img = RgbaImage::from_fn(2, 1, |x, _| {
+            if x == 0 {
+                image::Rgba([10, 20, 30, 0])
+            } else {
+                image::Rgba([40, 50, 60, 128])
+            }
+        });
+        assert_eq!(
+            crate::preview::rgba_clipboard_bytes(&img),
+            vec![10, 20, 30, 0, 40, 50, 60, 128]
+        );
     }
 
     #[test]

@@ -201,6 +201,11 @@ impl App {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(err) = error {
+            // Remember the failure before `finish_pending_compute`: a failed
+            // preview must not trigger the automatic full-resolution pass,
+            // which would fail again and loop forever.
+            self.compute_failed = true;
+            self.status = err.clone();
             // A compute error must outlive the duration of the message, which
             // the status line would replace on the next frame.
             self.notify_error(err);
@@ -216,7 +221,7 @@ impl App {
             let ms = start.elapsed().as_millis() as u64;
             self.last_compute_ms = Some(ms);
             let final_result = self.has_final_result();
-            if !self.user_cancelled {
+            if !self.user_cancelled && !self.compute_failed {
                 self.status = if final_result {
                     frontend::gettext("Calcul terminé en {}.").replace("{}", &format_duration(ms))
                 } else {
@@ -232,8 +237,10 @@ impl App {
             }
         }
         // A finished quick preview triggers the full resolution pass — but a
-        // compute explicitly stopped by the user must stay stopped.
+        // compute explicitly stopped by the user must stay stopped, and a
+        // failed preview must not be retried forever.
         if !self.user_cancelled
+            && !self.compute_failed
             && !self.has_final_result()
             && !self.computing.load(Ordering::Relaxed)
             && self.has_any_result()
@@ -912,8 +919,7 @@ impl App {
                 .clicked()
             {
                 self.cycle_preset(1, ctx);
-            } else if current.is_some()
-                && selected != current
+            } else if selected != current
                 && let Some(index) = selected
             {
                 self.apply_preset(index, ctx);
@@ -942,6 +948,9 @@ impl App {
                     }
                 });
         });
+        // Choosing Halftone without an ink mode would be rejected by
+        // validate_params; GTK applies the same default immediately.
+        frontend::ensure_halftone_mode(&mut self.params);
         ui.add(
             egui::Label::new(egui::RichText::new(algorithm_help(self.params.algorithm)).size(11.5))
                 .wrap(),
@@ -961,10 +970,13 @@ impl App {
                 frontend::gettext("0 = répartition uniforme · 1 = détail maximal"),
             );
             if variance_before != self.params.variance_sensitivity {
-                // The density map depends on this single setting: we recompute it
-                // without restarting the filter — but at the same time as it (the
-                // debounce), otherwise a slider drag would launch a compute per
-                // pixel.
+                // The density map depends on this single setting: drop the
+                // cached map immediately (a Recalculate pressed before the
+                // debounce ends must not reuse the old sensitivity), then
+                // recompute it without restarting the filter, at the same
+                // debounce time otherwise a slider drag would launch a
+                // compute per pixel.
+                self.invalidate_density();
                 self.density_pending = true;
             }
 
@@ -2061,8 +2073,6 @@ fn slider_number_row(
     let range_label = format!("{:.4} – {:.4}", *range.start(), range.end());
     let rail = (ui.available_width() * 0.55).max(80.0);
     ui.spacing_mut().slider_width = rail;
-    let rail = (ui.available_width() * 0.55).max(80.0);
-    ui.spacing_mut().slider_width = rail;
     // The response of the slider is captured: that of `ui.horizontal` is that
     // of the last widget drawn, and what we want to know is whether the *value*
     // moved.
@@ -2318,6 +2328,34 @@ fn show_shape_selector(ui: &mut egui::Ui, params: &mut FilterParams) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed preview must not trigger the automatic full-resolution pass:
+    /// that pass would fail again and loop forever.
+    #[test]
+    fn a_failed_compute_does_not_schedule_automatic_finalization() {
+        let mut app = App::default();
+        *app.result.lock().unwrap() = Some(std::sync::Arc::new(image::RgbaImage::new(1, 1)));
+        app.result_is_final.store(false, Ordering::Release);
+        app.compute_start = Some(std::time::Instant::now());
+        app.compute_failed = true;
+        app.quality = Quality::Half;
+
+        app.finish_pending_compute(false);
+        assert!(
+            app.finalize_at.is_none(),
+            "un échec ne doit pas planifier la finalisation"
+        );
+        assert!(
+            !app.status.contains("Aperçu calculé"),
+            "statut erroné : {}",
+            app.status
+        );
+
+        // A successful quick preview, on the contrary, still schedules it.
+        app.compute_failed = false;
+        app.finish_pending_compute(false);
+        assert!(app.finalize_at.is_some());
+    }
 
     /// `Tab` moves forward and `Shift+Tab` backward, looping in both
     /// directions — that is what the GTK shortcuts window announces on both

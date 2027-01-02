@@ -307,6 +307,10 @@ pub(crate) struct App {
     /// leave the result stopped (and the "Annulation…" status visible) instead
     /// of being turned into a new compute by `handle_cancel_and_debounce`.
     pub user_cancelled: bool,
+    /// The last worker reported an error (invalid parameters, etc.). A failed
+    /// preview must not schedule the automatic full-resolution pass: that pass
+    /// would fail again and loop forever.
+    pub compute_failed: bool,
     // Identifies the last requested compute. Obsolete workers publish nothing.
     pub compute_generation: Arc<AtomicU64>,
     // Identifies the last requested density map.
@@ -433,6 +437,7 @@ impl Default for App {
             computing: Default::default(),
             cancel: Default::default(),
             user_cancelled: false,
+            compute_failed: false,
             compute_generation: Default::default(),
             density_generation: Default::default(),
             density_cancel: Default::default(),
@@ -664,6 +669,21 @@ mod tests {
             Ordering::Release,
         );
         assert!(app.has_final_result());
+    }
+
+    #[test]
+    fn clipboard_color_image_keeps_transparency() {
+        let img = RgbaImage::from_fn(3, 1, |x, _| match x {
+            0 => image::Rgba([0, 0, 0, 0]),
+            1 => image::Rgba([200, 100, 50, 255]),
+            _ => image::Rgba([255, 255, 255, 128]),
+        });
+        let color_image = crate::convert::rgba_to_color_image(&img);
+        assert_eq!(color_image.resolution(), [3, 1]);
+        let pixels = color_image.pixels();
+        assert_eq!(pixels[0].to_srgba_unmultiplied(), [0, 0, 0, 0]);
+        assert_eq!(pixels[1].to_srgba_unmultiplied(), [200, 100, 50, 255]);
+        assert_eq!(pixels[2].to_srgba_unmultiplied()[3], 128);
     }
 
     #[test]

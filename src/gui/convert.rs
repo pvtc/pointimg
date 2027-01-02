@@ -14,6 +14,19 @@ pub(crate) fn rgb_to_color_image(img: &RgbImage) -> ColorImage {
     ColorImage::new([w as usize, h as usize], pixels)
 }
 
+/// RGBA → ColorImage keeping the alpha channel, for the clipboard.
+///
+/// Unlike [`rgba_to_color_image_checker`] this does not composite on the
+/// display checkerboard: a copied transparent render must stay transparent.
+pub(crate) fn rgba_to_color_image(img: &RgbaImage) -> ColorImage {
+    let (w, h) = img.dimensions();
+    let pixels: Vec<egui::Color32> = img
+        .pixels()
+        .map(|p| egui::Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]))
+        .collect();
+    ColorImage::new([w as usize, h as usize], pixels)
+}
+
 /// RGBA → ColorImage conversion with a **transparent checkerboard** to visualize
 /// alpha. Opaque pixels (alpha=255) show their color; transparent ones
 /// display a light gray/dark gray checkerboard ("Photoshop" effect), with

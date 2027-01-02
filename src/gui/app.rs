@@ -216,20 +216,33 @@ impl App {
     /// launched when the worker stops: `user_cancelled` tells
     /// `handle_cancel_and_debounce` to leave the result alone.
     pub(crate) fn cancel_compute(&mut self) {
-        if !self.computing.load(Ordering::Relaxed) {
+        let computing = self.computing.load(Ordering::Relaxed);
+        // Like GTK, Stop also cancels the waiting work: a pending debounce,
+        // the automatic finalization and the density recomputation.
+        let pending = computing
+            || self.last_param_change.is_some()
+            || self.finalize_at.is_some()
+            || self.density_pending;
+        if !pending {
             return;
         }
         self.user_cancelled = true;
-        self.status = frontend::gettext("Annulation…").to_string();
+        self.status = if computing {
+            frontend::gettext("Annulation…").to_string()
+        } else {
+            frontend::gettext("Calcul annulé.").to_string()
+        };
         // Synchronize with the worker's final check-and-write. The worker
         // holds this lock while publishing; raising cancellation under the
         // same lock makes the boundary unambiguous.
         let _publication = self.result.lock().unwrap_or_else(|e| e.into_inner());
         self.cancel.store(true, Ordering::Release);
-        // Neither the debounce nor the pending finalization may resurrect a
-        // compute the user explicitly stopped.
+        // Neither the debounce, the pending finalization nor a stale density
+        // map may resurrect a compute the user explicitly stopped.
         self.last_param_change = None;
         self.finalize_at = None;
+        self.density_pending = false;
+        self.density_cancel.store(true, Ordering::Release);
     }
 
     /// Cancels then restarts the current compute (the new compute takes over).
@@ -521,6 +534,32 @@ mod tests {
         let path = dir.path().join("missing.png");
         let error = load_from_disk(&path).err().expect("erreur attendue");
         assert!(!error.is_empty(), "le chargeur doit expliquer l'échec");
+    }
+
+    #[test]
+    fn cancel_stops_pending_debounce_finalization_and_density() {
+        let mut app = App {
+            src_rgb: Some(image::RgbImage::new(4, 4)),
+            last_param_change: Some(std::time::Instant::now()),
+            finalize_at: Some(std::time::Instant::now()),
+            density_pending: true,
+            ..App::default()
+        };
+
+        app.cancel_compute();
+
+        assert!(app.user_cancelled);
+        assert!(app.last_param_change.is_none());
+        assert!(app.finalize_at.is_none());
+        assert!(!app.density_pending);
+        assert!(app.cancel.load(Ordering::Acquire));
+        assert!(app.density_cancel.load(Ordering::Acquire));
+
+        // With nothing pending, the command stays a no-op.
+        app.cancel.store(false, Ordering::Release);
+        app.user_cancelled = false;
+        app.cancel_compute();
+        assert!(!app.user_cancelled);
     }
 
     #[test]

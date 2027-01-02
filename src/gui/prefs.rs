@@ -113,10 +113,12 @@ impl InterfacePrefs {
     /// the same image ten times in a row must not push it ten times.
     pub(crate) fn push_recent(&mut self, path: &Path) {
         let path = path.to_string_lossy().into_owned();
+        // Read the existing entries like `recent()` does: the list is usually
+        // shorter than MAX_RECENT, and an all-or-nothing collection returned
+        // `None` as soon as one slot was empty, dropping every previous entry.
         let mut paths: Vec<String> = (0..MAX_RECENT)
-            .map(|index| self.values.get(&recent_key(index)).cloned())
-            .collect::<Option<Vec<String>>>()
-            .unwrap_or_default();
+            .filter_map(|index| self.values.get(&recent_key(index)).cloned())
+            .collect();
         paths.retain(|stored| stored != &path);
         paths.insert(0, path);
         paths.truncate(MAX_RECENT);
@@ -297,6 +299,61 @@ mod tests {
         std::fs::write(&autre, b"x").unwrap();
         prefs.push_recent(&autre);
         assert_eq!(prefs.recent()[0], autre, "la plus récente passe en tête");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The list is usually shorter than MAX_RECENT: pushing a new image must
+    /// keep the existing entries instead of collapsing the list to one item.
+    #[test]
+    fn push_recent_keeps_every_existing_entry_and_caps_the_list() {
+        let dir = std::env::temp_dir().join(format!(
+            "pointimg-prefs-list-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut prefs = InterfacePrefs {
+            values: HashMap::new(),
+            path: dir.join("ui-prefs.ron"),
+        };
+        let files: Vec<PathBuf> = (0..MAX_RECENT + 3)
+            .map(|i| {
+                let path = dir.join(format!("photo-{i:02}.png"));
+                std::fs::write(&path, b"x").unwrap();
+                path
+            })
+            .collect();
+        for path in &files {
+            prefs.push_recent(path);
+        }
+
+        // Newest first, capped at MAX_RECENT (the three oldest fell off).
+        let recent = prefs.recent();
+        assert_eq!(recent.len(), MAX_RECENT);
+        for (offset, expected) in files[MAX_RECENT - 1..].iter().rev().enumerate() {
+            assert_eq!(&recent[offset], expected, "position {offset}");
+        }
+
+        // Re-opening an older entry moves it to the front without duplication.
+        prefs.push_recent(&files[5]);
+        let recent = prefs.recent();
+        assert_eq!(recent[0], files[5]);
+        assert_eq!(recent.len(), MAX_RECENT);
+        assert_eq!(
+            recent.iter().filter(|p| *p == &files[5]).count(),
+            1,
+            "pas de doublon"
+        );
+
+        // The list survives a reload from disk.
+        let reloaded = InterfacePrefs {
+            values: read_pairs(&prefs.path),
+            path: prefs.path.clone(),
+        };
+        assert_eq!(reloaded.recent(), recent);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

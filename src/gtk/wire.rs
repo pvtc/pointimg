@@ -6,7 +6,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::glib;
 
-use pointimg::filter::{Algorithm, DotShape, HalftoneMode, Screening};
+use pointimg::filter::{DotShape, HalftoneMode, Screening};
 use pointimg::frontend::sample_image;
 use pointimg::frontend::{VIEW_COUNT, view_from_index, view_index};
 
@@ -655,13 +655,7 @@ fn wire_algorithm(state: &St, widgets: &Wi) {
                 let mut st = s.borrow_mut();
                 st.modify_params(|params| {
                     params.algorithm = sections::algorithm_from_index(row.selected());
-                    if params.algorithm == Algorithm::Halftone
-                        && params.halftone == HalftoneMode::Off
-                    {
-                        params.halftone = HalftoneMode::Cmyk {
-                            angles: [15.0, 75.0, 0.0, 45.0],
-                        };
-                    }
+                    pointimg::frontend::ensure_halftone_mode(params);
                 });
             }
             sections::sync_widgets(&s, &w);
@@ -798,12 +792,7 @@ fn wire_quality(state: &St, widgets: &Wi) {
                 return;
             }
             let quality = sections::quality_from_index(row.selected());
-            let changed = {
-                let mut st = s.borrow_mut();
-                let changed = st.quality != quality;
-                st.quality = quality;
-                changed
-            };
+            let changed = s.borrow_mut().set_quality(quality);
             if changed {
                 actions::request_compute(&s, &w);
             }

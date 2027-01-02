@@ -189,6 +189,20 @@ pub(crate) fn refresh(
     pane.area.queue_draw();
 }
 
+/// Horizontal position of the comparison cursor.
+///
+/// `f64::clamp` panics when its minimum is greater than its maximum, which
+/// happens as soon as `total_w < 2.0` (a one-pixel-wide preview: very narrow
+/// image, or the minimum zoom). The cursor is kept inside the content only
+/// when there is room for a one-pixel margin on both sides.
+fn split_cursor_x(total_w: f64, split: f64) -> f64 {
+    if total_w > 2.0 {
+        (total_w * split).clamp(1.0, total_w - 1.0)
+    } else {
+        (total_w * split).clamp(0.0, total_w.max(0.0))
+    }
+}
+
 /// Draws the comparison.
 fn paint(cr: &cairo::Context, width: i32, height: i32, data: &CompareData) {
     let (Some(source), Some(result)) = (data.source.as_ref(), data.result.as_ref()) else {
@@ -213,7 +227,7 @@ fn paint(cr: &cairo::Context, width: i32, height: i32, data: &CompareData) {
     let dh_r = (rh * scale).round().max(1.0);
     let total_w = dw.max(dw_r);
     let total_h = dh.max(dh_r);
-    let split_x = (total_w * data.split).clamp(1.0, total_w - 1.0);
+    let split_x = split_cursor_x(total_w, data.split);
 
     // Result to the right of the cursor.
     cr.save().ok();
@@ -301,4 +315,28 @@ fn badge(cr: &cairo::Context, x: f64, y: f64, text: &str) {
     cr.set_source_rgb(1.0, 1.0, 1.0);
     cr.move_to(x + 8.0, y + 15.0);
     cr.show_text(text).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_cursor_never_panics_on_narrow_content() {
+        for total_w in [0.0f64, 0.5, 1.0, 1.5, 2.0, 10.0, 100.0] {
+            for split in [0.0, 0.02, 0.25, 0.5, 0.98, 1.0] {
+                let x = split_cursor_x(total_w, split);
+                assert!(x.is_finite());
+                assert!(
+                    (0.0..=total_w.max(0.0)).contains(&x),
+                    "total_w={total_w} split={split} x={x}"
+                );
+            }
+        }
+        assert_eq!(split_cursor_x(1.0, 0.5), 0.5);
+        assert_eq!(split_cursor_x(2.0, 0.5), 1.0);
+        assert_eq!(split_cursor_x(100.0, 0.0), 1.0);
+        assert_eq!(split_cursor_x(100.0, 0.5), 50.0);
+        assert_eq!(split_cursor_x(100.0, 1.0), 99.0);
+    }
 }

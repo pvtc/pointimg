@@ -29,10 +29,24 @@ struct ComputeChannels {
 impl App {
     /// Starts a compute. In quick preview mode the image is downsampled;
     /// `full_resolution` tells whether the result will be exportable as is.
+    /// Drops the cached density map and invalidates any in-flight density
+    /// worker. Called as soon as a setting that shapes the map (the variance
+    /// sensitivity) changes, so a compute launched before the debounce cannot
+    /// reuse a map computed with the previous value.
+    pub(crate) fn invalidate_density(&mut self) {
+        self.density_generation.fetch_add(1, Ordering::AcqRel);
+        self.density_cancel.store(true, Ordering::Release);
+        self.density_slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     pub(crate) fn start_compute(&mut self, ctx: &egui::Context) {
         // Any request for a new compute supersedes a pending "Stop": only the
         // explicit cancellation path (`cancel_compute`) keeps the flag set.
         self.user_cancelled = false;
+        self.compute_failed = false;
         self.invalidate_result();
         if self.computing.load(Ordering::Acquire) {
             self.cancel.store(true, Ordering::Release);
@@ -358,6 +372,38 @@ mod tests {
             &params_revision,
             6,
         ));
+    }
+
+    #[test]
+    fn invalidating_density_drops_the_cache_and_rejects_old_workers() {
+        let mut app = App::default();
+        let current = app.density_generation.load(Ordering::Acquire);
+        let data = Arc::new(vec![0.5f32; 4]);
+        assert!(app.density_slot.lock().unwrap().publish(
+            current,
+            current,
+            image::GrayImage::new(2, 2),
+            Arc::clone(&data),
+            1.0
+        ));
+        assert!(app.density_data_for_scale(1.0).is_some());
+
+        app.invalidate_density();
+        assert!(app.density_data_for_scale(1.0).is_none());
+        assert!(app.density_cancel.load(Ordering::Acquire));
+        let new_generation = app.density_generation.load(Ordering::Acquire);
+        assert!(new_generation > current);
+
+        // A worker from the old generation can no longer publish, even if it
+        // finished after the invalidation.
+        assert!(!app.density_slot.lock().unwrap().publish(
+            current,
+            new_generation,
+            image::GrayImage::new(2, 2),
+            data,
+            1.0
+        ));
+        assert!(app.density_data_for_scale(1.0).is_none());
     }
 
     #[test]

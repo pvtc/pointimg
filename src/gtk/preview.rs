@@ -78,8 +78,17 @@ pub(crate) fn rgba_checker_bytes(img: &RgbaImage) -> Vec<u8> {
 }
 
 /// Texture of the result, for the clipboard.
+//
+// Keeps the alpha channel (straight R8g8b8a8 bytes): the display panes use the
+// checkerboard composite, but a copied transparent render must stay
+// transparent instead of embedding the checkerboard.
 pub(crate) fn rgba_to_texture(img: &RgbaImage) -> gtk::gdk::Texture {
-    texture_from_rgba_checker(img)
+    texture_from_bytes(img.width(), img.height(), rgba_clipboard_bytes(img))
+}
+
+/// Straight RGBA bytes copied into the clipboard texture.
+pub(crate) fn rgba_clipboard_bytes(img: &RgbaImage) -> Vec<u8> {
+    img.as_raw().clone()
 }
 
 // ─── Textures ────────────────────────────────────────────────────────────────
