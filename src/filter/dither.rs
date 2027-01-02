@@ -30,7 +30,7 @@
 
 use crate::filter::cancelled;
 use anyhow::Result;
-use image::{Rgb, RgbImage};
+use image::RgbImage;
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -367,14 +367,18 @@ fn riemersma_with_cancel(
     // Position of the error share that applies to the treated pixel: the queue
     // is circular, and it is it, not the column, that defines the length.
     let mut head = 0usize;
+    let stride = w as usize * 3;
+    let raw = dst.as_mut();
     for y in 0..h {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
         let reverse = y % 2 == 1;
+        let row = &mut raw[y as usize * stride..(y as usize + 1) * stride];
         for step in 0..w {
-            let x = if reverse { w - 1 - step } else { step };
-            let p = dst.get_pixel(x, y);
+            let x = if reverse { w - 1 - step } else { step } as usize;
+            let offset = x * 3;
+            let p = &row[offset..offset + 3];
             let c = [
                 p[0] as f64 + queue[head][0],
                 p[1] as f64 + queue[head][1],
@@ -385,7 +389,7 @@ fn riemersma_with_cancel(
                 &palette_f,
                 &[c[0] as f32, c[1] as f32, c[2] as f32],
             );
-            dst.put_pixel(x, y, Rgb(q));
+            row[offset..offset + 3].copy_from_slice(&q);
             let error = [c[0] - q[0] as f64, c[1] - q[1] as f64, c[2] - q[2] as f64];
             // The head has just been consumed. Clear it before the slot is
             // reused, then accumulate every future share: several earlier
@@ -426,6 +430,9 @@ fn floyd_steinberg_with_cancel(
     let (w, h) = dst.dimensions();
     let palette_f = palette_f32(palette);
     let width = w as usize;
+    let height = h as usize;
+    let stride = width * 3;
+    let raw = dst.as_mut();
     // Two rows of error-carrying pixels are enough: the current row and the
     // next one. The historical version materialized the whole image as f32
     // (12 bytes/pixel, ~100 MB at the 8.4 Mpx limit) before scanning it; this
@@ -433,26 +440,26 @@ fn floyd_steinberg_with_cancel(
     let mut current = vec![[0f32; 3]; width];
     let mut next = vec![[0f32; 3]; width];
 
-    for y in 0..h {
+    for y in 0..height {
         if cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
+        let row = &mut raw[y * stride..(y + 1) * stride];
         // Load the row before modifying it: in the full-buffer version the
         // whole image was copied up front, and a row is only written by its
         // own scan.
-        for x in 0..w {
-            let p = dst.get_pixel(x, y);
-            let slot = &mut current[x as usize];
-            slot[0] += p[0] as f32;
-            slot[1] += p[1] as f32;
-            slot[2] += p[2] as f32;
+        for x in 0..width {
+            let pixel = &row[x * 3..x * 3 + 3];
+            let slot = &mut current[x];
+            slot[0] += pixel[0] as f32;
+            slot[1] += pixel[1] as f32;
+            slot[2] += pixel[2] as f32;
         }
-        for x in 0..w {
-            let xi = x as usize;
+        for xi in 0..width {
             let old = current[xi];
             let q = nearest(palette, &palette_f, &old);
             // Write the quantized pixel into dst immediately.
-            dst.put_pixel(x, y, Rgb(q));
+            row[xi * 3..xi * 3 + 3].copy_from_slice(&q);
             let err = [
                 old[0] - q[0] as f32,
                 old[1] - q[1] as f32,
@@ -465,7 +472,7 @@ fn floyd_steinberg_with_cancel(
                     current[xi + 1][c] += err[c] * (7.0 / 16.0);
                 }
             }
-            if y + 1 < h {
+            if y + 1 < height {
                 if xi > 0 {
                     for c in 0..3 {
                         next[xi - 1][c] += err[c] * (3.0 / 16.0);
@@ -490,6 +497,7 @@ fn floyd_steinberg_with_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgb;
 
     fn solid(w: u32, h: u32, c: [u8; 3]) -> RgbImage {
         RgbImage::from_pixel(w, h, Rgb(c))

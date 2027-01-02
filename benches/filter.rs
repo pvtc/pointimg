@@ -126,6 +126,33 @@ fn bench_rgba_palette_dither(c: &mut Criterion) {
     group.bench_function("palette-bayer8", |b| {
         b.iter(|| filter::apply_rgba(black_box(&img), black_box(&ordered)).unwrap());
     });
+
+    let riemersma = FilterParams {
+        dithering: filter::Dithering::Riemersma,
+        ..params
+    };
+    group.bench_function("palette-riemersma", |b| {
+        b.iter(|| filter::apply_rgba(black_box(&img), black_box(&riemersma)).unwrap());
+    });
+    group.finish();
+}
+
+fn bench_gamma(c: &mut Criterion) {
+    let img = bench_image();
+    let params = FilterParams {
+        algorithm: Algorithm::Grid,
+        cols: 60,
+        gamma_correct: true,
+        rng_seed: Some(99),
+        ..FilterParams::default()
+    };
+    let mut group = c.benchmark_group("gamma");
+    group.throughput(criterion::Throughput::Elements(
+        (img.width() * img.height()) as u64,
+    ));
+    group.bench_function("grid-gamma", |b| {
+        b.iter(|| filter::apply(black_box(&img), black_box(&params)).unwrap());
+    });
     group.finish();
 }
 
@@ -284,6 +311,7 @@ criterion_group!(
     bench_apply,
     bench_halftone,
     bench_rgba_palette_dither,
+    bench_gamma,
     bench_density_map,
     bench_memory_estimate,
     bench_svg,

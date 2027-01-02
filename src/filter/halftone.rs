@@ -237,11 +237,10 @@ where
     let mut y_cov = vec![0u8; n];
     let mut k_cov = vec![0u8; n];
 
-    for idx in 0..n {
+    for (idx, p) in src.pixels().enumerate() {
         if idx.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let p = src.get_pixel(idx as u32 % w, idx as u32 / w);
         let [r, g, b] = to_rgb(p);
         let k_inv = r.max(g).max(b);
         let k = 1.0 - k_inv; // "natural" black coverage (max RGB)
@@ -440,25 +439,35 @@ fn separate_dominant(
 
     // Per-channel coverage: "hard assign" to the closest center, weighted by
     // similarity (1 - normalized_distance). u8 maps (÷4 memory).
+    //
+    // The coverage of a pixel only depends on its unique color (hence on the
+    // center it was assigned to): compute it once per unique color instead of
+    // repeating the same float math for every pixel of a flat area.
+    let max_color_dist = 255.0 * 255.0 * 1.5; // maximum expected distance
+    let coverage_per_unique: Vec<u8> = unique
+        .iter()
+        .enumerate()
+        .map(|(ui, p)| {
+            let c = centers_f[best_per_unique[ui] as usize];
+            let prgb = [p[0] as f32, p[1] as f32, p[2] as f32];
+            let dist_sq =
+                (c[0] - prgb[0]).powi(2) + (c[1] - prgb[1]).powi(2) + (c[2] - prgb[2]).powi(2);
+            // Similarity ∈ [0, 1]: 1 when identical, ~0 at the antipodes.
+            let sim = 1.0 - (dist_sq / max_color_dist).clamp(0.0, 1.0);
+            // Boost the similarity so that an assignment close to the real
+            // pixel gives a reasonable coverage (otherwise everything is too
+            // weak).
+            let cov = (sim * 1.3).clamp(0.0, 1.0);
+            cov_u8(cov)
+        })
+        .collect();
     let mut coverages: Vec<Vec<u8>> = (0..n).map(|_| vec![0u8; n_pixels]).collect();
     for (idx, &u) in mapping.iter().enumerate() {
         if idx.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
         let ui = u as usize;
-        let best = best_per_unique[ui] as usize;
-        let c = centers_f[best];
-        let p = unique[ui];
-        let prgb = [p[0] as f32, p[1] as f32, p[2] as f32];
-        let dist_sq =
-            (c[0] - prgb[0]).powi(2) + (c[1] - prgb[1]).powi(2) + (c[2] - prgb[2]).powi(2);
-        // Similarity ∈ [0, 1]: 1 when identical, ~0 at the antipodes.
-        let max_color_dist = 255.0 * 255.0 * 1.5; // maximum expected distance
-        let sim = 1.0 - (dist_sq / max_color_dist).clamp(0.0, 1.0);
-        // Boost the similarity so that an assignment close to the real pixel
-        // gives a reasonable coverage (otherwise everything is too weak).
-        let cov = (sim * 1.3).clamp(0.0, 1.0);
-        coverages[best][idx] = cov_u8(cov);
+        coverages[best_per_unique[ui] as usize][idx] = coverage_per_unique[ui];
     }
 
     // Angles spread uniformly per channel to avoid moiré.
@@ -803,6 +812,65 @@ mod tests {
             }
         }
         sum as f32 / (n as f32 * 255.0)
+    }
+
+    #[test]
+    fn cmyk_separation_matches_the_direct_pixel_formula() {
+        let src = RgbImage::from_fn(9, 7, |x, y| {
+            image::Rgb([(x * 29) as u8, (y * 37) as u8, ((x + y) * 19) as u8])
+        });
+        let cancel = AtomicBool::new(false);
+        let channels = separate_cmyk(&src, [0.0; 4], &cancel).unwrap();
+        assert_eq!(channels.len(), 4);
+        for (idx, pixel) in src.pixels().enumerate() {
+            let [r, g, b] = [
+                pixel[0] as f32 / 255.0,
+                pixel[1] as f32 / 255.0,
+                pixel[2] as f32 / 255.0,
+            ];
+            let k_inv = r.max(g).max(b);
+            let k = 1.0 - k_inv;
+            let scale = if k < 1.0 { 1.0 / k_inv.max(1e-6) } else { 0.0 };
+            let expected = [
+                cov_u8(((1.0 - r - k) * scale).clamp(0.0, 1.0)),
+                cov_u8(((1.0 - g - k) * scale).clamp(0.0, 1.0)),
+                cov_u8(((1.0 - b - k) * scale).clamp(0.0, 1.0)),
+                cov_u8(k),
+            ];
+            for (channel, value) in expected.iter().enumerate() {
+                assert_eq!(
+                    channels[channel].coverage[idx], *value,
+                    "canal {channel}, pixel {idx}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dominant_separation_assigns_each_pixel_to_its_best_channel() {
+        let colors = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]];
+        let src = RgbImage::from_fn(23, 17, |x, y| {
+            image::Rgb(colors[((x / 7) + (y / 5)) as usize % colors.len()])
+        });
+        let cancel = AtomicBool::new(false);
+        let channels = separate_dominant(&src, 3, 0.0, None, &cancel).unwrap();
+        assert_eq!(channels.len(), 3);
+        let channel_colors: std::collections::HashSet<_> =
+            channels.iter().map(|c| c.color).collect();
+        assert_eq!(channel_colors.len(), 3, "trois encres distinctes");
+        for idx in 0..(src.width() * src.height()) as usize {
+            let nonzero: Vec<usize> = channels
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.coverage[idx] != 0)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(nonzero.len(), 1, "pixel {idx} : {nonzero:?}");
+            assert_eq!(
+                channels[nonzero[0]].coverage[idx], 255,
+                "une couleur présente dans la source doit avoir une couverture pleine"
+            );
+        }
     }
 
     #[test]

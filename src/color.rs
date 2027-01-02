@@ -54,14 +54,31 @@ pub fn decode_to_srgb(path: &Path, profile_spec: &str) -> Result<(DynamicImage, 
     // Resize before the f32 ICC transform so oversized inputs cannot create
     // several full-size working buffers at once.
     let (image, was_resized) = crate::filter::resize_to_limits(image);
-    let profile = profile_from_spec(profile_spec, embedded.as_deref())?;
-    // A real conversion only happens when an embedded profile exists or when a
-    // non-sRGB source profile is requested. With the default `auto` and no
-    // embedded profile the image is already sRGB: do not report a conversion.
+    // A real conversion only happens when an embedded profile is trusted
+    // (`auto`) or when a non-sRGB source profile is requested. With `auto` and
+    // no embedded profile, or an explicit `srgb`, the image is already in the
+    // target space: skip the identity ICC transform (and its f32 buffers).
     let spec = profile_spec.to_ascii_lowercase();
     let uses_non_srgb = !matches!(spec.as_str(), "auto" | "srgb");
-    let was_converted = embedded.is_some() || uses_non_srgb;
-    convert_to_srgb(image, &profile).map(|image| (image, was_converted, was_resized))
+    let was_converted = uses_non_srgb || (spec == "auto" && embedded.is_some());
+    if !was_converted {
+        // Keep the RGB8/RGBA8 shape the transform path returns, without
+        // paying for the identity ICC pass. 8-bit Luma(Gray) inputs only need
+        // the trivial channel expansion; deeper pixel formats still go through
+        // the historical transform so their 16-bit scaling is unchanged.
+        let image = match image {
+            DynamicImage::ImageRgb8(_) | DynamicImage::ImageRgba8(_) => image,
+            DynamicImage::ImageLuma8(_) => DynamicImage::ImageRgb8(image.to_rgb8()),
+            DynamicImage::ImageLumaA8(_) => DynamicImage::ImageRgba8(image.to_rgba8()),
+            other => {
+                let profile = profile_from_spec("srgb", None)?;
+                convert_to_srgb(other, &profile)?
+            }
+        };
+        return Ok((image, false, was_resized));
+    }
+    let profile = profile_from_spec(profile_spec, embedded.as_deref())?;
+    convert_to_srgb(image, &profile).map(|image| (image, true, was_resized))
 }
 
 /// Resolves the output profile. `srgb`/`auto` return `None` (no tagging);
@@ -409,6 +426,47 @@ fn transform_rgba_chunked(
 mod tests {
     use super::*;
     use image::{GenericImageView, Rgb, Rgba};
+
+    #[test]
+    fn decode_to_srgb_skips_the_identity_transform_for_srgb_sources() {
+        let dir = std::env::temp_dir().join(format!("pointimg-decode-srgb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("srgb.png");
+        let source = RgbImage::from_fn(17, 11, |x, y| {
+            Rgb([(x * 13) as u8, (y * 17) as u8, ((x + y) * 7) as u8])
+        });
+        source.save(&path).unwrap();
+        for spec in ["auto", "srgb"] {
+            let (decoded, converted, resized) = decode_to_srgb(&path, spec).unwrap();
+            assert!(!converted, "{spec} : aucune conversion réelle attendue");
+            assert!(!resized);
+            assert_eq!(decoded.to_rgb8().as_raw(), source.as_raw(), "{spec}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_to_srgb_expands_gray_sources_to_rgb() {
+        let dir = std::env::temp_dir().join(format!("pointimg-decode-gray-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("gray.png");
+        image::GrayImage::from_fn(9, 5, |x, y| Luma([((x * 29 + y * 17) % 256) as u8]))
+            .save(&path)
+            .unwrap();
+        let (decoded, converted, resized) = decode_to_srgb(&path, "auto").unwrap();
+        assert!(!converted);
+        assert!(!resized);
+        let DynamicImage::ImageRgb8(rgb) = decoded else {
+            panic!("une image grise doit rester élargie en RGB8");
+        };
+        for (p, pixel) in rgb
+            .pixels()
+            .zip(image::open(&path).unwrap().to_rgb8().pixels())
+        {
+            assert_eq!(p, pixel);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn srgb_profile_is_accepted() {

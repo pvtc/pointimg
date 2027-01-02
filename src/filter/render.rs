@@ -67,6 +67,9 @@ pub(crate) fn render(src: &RgbImage, dots: &[Dot], params: &FilterParams) -> Rgb
     let (w, h) = src.dimensions();
     let bg_rgb = params.bg_color;
     let mut dst = RgbImage::from_pixel(w, h, Rgb(bg_rgb));
+    if w == 0 || h == 0 {
+        return dst;
+    }
 
     // With a palette + dithering, the original average colors of the dots are
     // kept and the rendered image is post-quantized with the chosen algorithm.
@@ -430,13 +433,28 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
     // stays bit-for-bit identical to a per-dot search, but repeating `n`
     // multiplications for identical colors is avoided.
     let (unique_colors, dot_to_unique) = unique_dot_colors(dots);
+    compute_centers_from_unique(&unique_colors, &dot_to_unique, dots, n)
+}
+
+/// K-means over the deduplicated dot colors. Shared by [`compute_centers`] and
+/// [`quantize_dots`], which already deduplicated the colors to remap them: the
+/// expensive deduplication (a hash map over every dot) is only run once.
+fn compute_centers_from_unique(
+    unique_colors: &[[u8; 3]],
+    dot_to_unique: &[usize],
+    dots: &[Dot],
+    n: usize,
+) -> Vec<[f32; 3]> {
+    if unique_colors.is_empty() || n == 0 {
+        return Vec::new();
+    }
     if n >= unique_colors.len() {
         return unique_colors
             .iter()
             .map(|&color| [color[0] as f32, color[1] as f32, color[2] as f32])
             .collect();
     }
-    let mut centers = diverse_initial_centers(&unique_colors, &dot_to_unique, n);
+    let mut centers = diverse_initial_centers(unique_colors, dot_to_unique, n);
 
     // Pre-allocate accumulation buffers to avoid per-iteration allocations.
     let mut sums = vec![[0f64; 3]; n];
@@ -446,9 +464,10 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
     for _ in 0..10 {
         // Best center per unique color: increasing scan, the first minimum
         // wins (the behavior of `min_by` on the center index), with an early
-        // exit on an exact match.
+        // exit on an exact match. Every color is independent, so the search
+        // runs in parallel and the collection keeps the index order.
         let best_per_unique: Vec<usize> = unique_colors
-            .iter()
+            .par_iter()
             .map(|&color| {
                 let candidate = [color[0] as f32, color[1] as f32, color[2] as f32];
                 let mut best = 0usize;
@@ -472,7 +491,7 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
         counts.fill(0);
         // Accumulation in the original order of the dots to preserve the f64
         // sum exactly (hence the bit-for-bit result).
-        for (dot, &unique_idx) in dots.iter().zip(&dot_to_unique) {
+        for (dot, &unique_idx) in dots.iter().zip(dot_to_unique) {
             let best = best_per_unique[unique_idx];
             sums[best][0] += dot.color[0] as f64;
             sums[best][1] += dot.color[1] as f64;
@@ -483,7 +502,7 @@ fn compute_centers(dots: &[Dot], n: usize) -> Vec<[f32; 3]> {
         let has_empty = counts.contains(&0);
         let converged = update_centers(&mut centers, &sums, &counts, 0.5);
         if has_empty {
-            reinitialize_empty_centers(&mut centers, &unique_colors, &counts);
+            reinitialize_empty_centers(&mut centers, unique_colors, &counts);
         } else if converged {
             break;
         }
@@ -531,27 +550,39 @@ pub(crate) fn quantize_dots(dots: &[Dot], n: usize) -> Vec<Dot> {
     if dots.is_empty() || n >= dots.len() {
         return dots.to_vec();
     }
-    let centers = compute_centers(dots, n);
+    // Deduplicate the dot colors so the nearest-center search runs once per
+    // unique color: several dots sharing a color must always get the same
+    // palette entry anyway, and the result stays bit-for-bit identical.
+    let (unique_colors, dot_to_unique) = unique_dot_colors(dots);
+    if n >= unique_colors.len() {
+        return dots.to_vec();
+    }
+    let centers = compute_centers_from_unique(&unique_colors, &dot_to_unique, dots, n);
 
-    // Remap every dot to the color of its closest center
-    dots.iter()
-        .map(|dot| {
-            let best_color = centers
+    let remap: Vec<[u8; 3]> = unique_colors
+        .par_iter()
+        .map(|color| {
+            centers
                 .iter()
                 .min_by(|a, b| {
                     let distance = |c: &[f32; 3]| {
-                        (c[0] - dot.color[0] as f32).powi(2)
-                            + (c[1] - dot.color[1] as f32).powi(2)
-                            + (c[2] - dot.color[2] as f32).powi(2)
+                        (c[0] - color[0] as f32).powi(2)
+                            + (c[1] - color[1] as f32).powi(2)
+                            + (c[2] - color[2] as f32).powi(2)
                     };
                     distance(a).total_cmp(&distance(b))
                 })
                 .map(|c| [c[0] as u8, c[1] as u8, c[2] as u8])
-                .unwrap_or(dot.color);
-            Dot {
-                color: best_color,
-                ..*dot
-            }
+                .unwrap_or(*color)
+        })
+        .collect();
+
+    // Remap every dot to the color of its closest center
+    dots.iter()
+        .zip(&dot_to_unique)
+        .map(|(dot, &unique)| Dot {
+            color: remap[unique],
+            ..*dot
         })
         .collect()
 }
@@ -645,6 +676,9 @@ fn render_rgba_impl(
         ])
     };
     let mut dst = RgbaImage::from_pixel(w, h, bg_pixel);
+    if w == 0 || h == 0 {
+        return Ok(dst);
+    }
 
     let quantized: Vec<Dot>;
     let palette_centers: Vec<[u8; 3]>;
@@ -667,10 +701,13 @@ fn render_rgba_impl(
 
     if !dither_palette.is_empty() {
         // The dithering works on RGB; the already computed alpha is preserved.
-        let mut rgb = RgbImage::from_fn(w, h, |x, y| {
-            let p = dst.get_pixel(x, y);
-            Rgb([p[0], p[1], p[2]])
-        });
+        // Raw-buffer conversion instead of per-pixel get_pixel/put_pixel.
+        let mut rgb_raw = Vec::with_capacity((w as usize) * (h as usize) * 3);
+        for pixel in dst.as_raw().as_chunks::<4>().0 {
+            rgb_raw.extend_from_slice(&pixel[..3]);
+        }
+        let mut rgb =
+            RgbImage::from_raw(w, h, rgb_raw).expect("RGB buffer sized like the RGBA one");
         let never_cancel = AtomicBool::new(false);
         crate::filter::dither::apply_with_cancel(
             &mut rgb,
@@ -678,12 +715,15 @@ fn render_rgba_impl(
             params.dithering,
             cancel.unwrap_or(&never_cancel),
         )?;
-        for (x, y, pixel) in rgb.enumerate_pixels() {
-            if dst.get_pixel(x, y)[3] != 0 {
-                let out = dst.get_pixel_mut(x, y);
-                out[0] = pixel[0];
-                out[1] = pixel[1];
-                out[2] = pixel[2];
+        for (out, dithered) in dst
+            .as_mut()
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(rgb.as_raw().as_chunks::<3>().0)
+        {
+            if out[3] != 0 {
+                out[..3].copy_from_slice(dithered);
             }
         }
     }
@@ -1017,6 +1057,9 @@ fn render_halftone_impl(
         ])
     };
     let mut dst = RgbaImage::from_pixel(w, h, paper);
+    if w == 0 || h == 0 {
+        return Ok(dst);
+    }
 
     // Multiply compositing is per pixel: the dots are drawn in parallel bands,
     // each band replaying the global dot order (see `draw_halftone_bands`).
@@ -1372,5 +1415,76 @@ mod tests {
         let (unique, mapping) = unique_dot_colors(&dots);
         assert_eq!(unique, vec![[1, 2, 3], [4, 5, 6]]);
         assert_eq!(mapping, vec![0, 1, 0]);
+    }
+
+    /// The deduplicated remap must stay bit-for-bit identical to a per-dot
+    /// nearest-center search.
+    #[test]
+    fn deduplicated_quantize_dots_matches_the_per_dot_reference() {
+        let palette: [[u8; 3]; 6] = [
+            [0, 0, 0],
+            [255, 255, 255],
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [128, 128, 128],
+        ];
+        let mut state = 0x9e37_79b9u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            state
+        };
+        let dots: Vec<Dot> = (0..300)
+            .map(|i| {
+                let c = palette[(next() >> 33) as usize % palette.len()];
+                dot(i as f32, (i * 2) as f32, c)
+            })
+            .collect();
+
+        for n in [2usize, 3, 5] {
+            let actual = quantize_dots(&dots, n);
+            let centers = compute_centers(&dots, n);
+            let expected: Vec<Dot> = dots
+                .iter()
+                .map(|dot| {
+                    let best_color = centers
+                        .iter()
+                        .min_by(|a, b| {
+                            let distance = |c: &[f32; 3]| {
+                                (c[0] - dot.color[0] as f32).powi(2)
+                                    + (c[1] - dot.color[1] as f32).powi(2)
+                                    + (c[2] - dot.color[2] as f32).powi(2)
+                            };
+                            distance(a).total_cmp(&distance(b))
+                        })
+                        .map(|c| [c[0] as u8, c[1] as u8, c[2] as u8])
+                        .unwrap_or(dot.color);
+                    Dot {
+                        color: best_color,
+                        ..*dot
+                    }
+                })
+                .collect();
+            assert_eq!(actual.len(), expected.len());
+            for (a, e) in actual.iter().zip(&expected) {
+                assert_eq!(a.color, e.color, "n={n}");
+                assert_eq!(a.x.to_bits(), e.x.to_bits());
+                assert_eq!(a.y.to_bits(), e.y.to_bits());
+                assert_eq!(a.radius.to_bits(), e.radius.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn renderers_accept_empty_images() {
+        let params = FilterParams::default();
+        for (w, h) in [(0u32, 0u32), (0, 4), (4, 0)] {
+            let src = RgbImage::new(w, h);
+            assert_eq!(render(&src, &[], &params).dimensions(), (w, h));
+            assert_eq!(render_rgba(&src, &[], &params).dimensions(), (w, h));
+            assert_eq!(render_halftone(&src, &[], &params).dimensions(), (w, h));
+        }
     }
 }

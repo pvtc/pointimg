@@ -10,7 +10,8 @@
 //! indexing. The total cost for a W×H image is: two passes (linearization +
 //! re-encoding) ≈ 6·W·H indexings.
 
-use image::{Rgb, RgbImage, Rgba, RgbaImage};
+use image::{RgbImage, RgbaImage};
+use rayon::prelude::*;
 use std::sync::LazyLock;
 
 /// sRGB (u8) → linear value (u8) conversion.
@@ -48,27 +49,38 @@ fn build_linear_to_srgb_lut() -> [u8; 256] {
 static SRGB_TO_LINEAR: LazyLock<[u8; 256]> = LazyLock::new(build_srgb_to_linear_lut);
 static LINEAR_TO_SRGB: LazyLock<[u8; 256]> = LazyLock::new(build_linear_to_srgb_lut);
 
+/// sRGB u8 → linear f32 table, used by the CMYK halftone gamma path.
+/// Only 256 inputs exist, so the `powf` is computed once instead of per pixel.
+static SRGB_TO_LINEAR_F32: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let s = i as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    })
+});
+
 #[inline]
 pub(crate) fn srgb_to_linear_f32(v: u8) -> f32 {
-    let s = v as f32 / 255.0;
-    if s <= 0.04045 {
-        s / 12.92
-    } else {
-        ((s + 0.055) / 1.055).powf(2.4)
-    }
+    SRGB_TO_LINEAR_F32[v as usize]
 }
 
 /// High-precision linear source used by the CMYK halftone path. The regular
 /// pointillist algorithms intentionally keep their compact RGB8 pipeline.
 pub(crate) fn srgb_to_linear_f32_image(src: &RgbImage) -> image::Rgb32FImage {
-    image::Rgb32FImage::from_fn(src.width(), src.height(), |x, y| {
-        let p = src.get_pixel(x, y);
-        Rgb([
-            srgb_to_linear_f32(p[0]),
-            srgb_to_linear_f32(p[1]),
-            srgb_to_linear_f32(p[2]),
-        ])
-    })
+    let (w, h) = src.dimensions();
+    let mut out = image::Rgb32FImage::new(w, h);
+    out.as_mut()
+        .par_chunks_mut(3)
+        .zip(src.as_raw().par_chunks(3))
+        .for_each(|(dst, pixel)| {
+            dst[0] = srgb_to_linear_f32(pixel[0]);
+            dst[1] = srgb_to_linear_f32(pixel[1]);
+            dst[2] = srgb_to_linear_f32(pixel[2]);
+        });
+    out
 }
 
 #[inline]
@@ -100,15 +112,21 @@ pub(crate) fn linear_to_srgb_rgb(p: [u8; 3]) -> [u8; 3] {
 }
 
 /// Maps a whole `RgbImage` through a per-channel LUT.
-pub(crate) fn map_image<F: Fn(u8) -> u8>(src: &RgbImage, f: F) -> RgbImage {
+///
+/// Every pixel is independent, so the rows are processed in parallel on the
+/// raw buffers: the result is bit-for-bit identical to a sequential scan,
+/// without per-pixel `get_pixel`/`put_pixel` bounds checks.
+pub(crate) fn map_image<F: Fn(u8) -> u8 + Sync>(src: &RgbImage, f: F) -> RgbImage {
     let (w, h) = src.dimensions();
     let mut out = RgbImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let p = src.get_pixel(x, y);
-            out.put_pixel(x, y, Rgb([f(p[0]), f(p[1]), f(p[2])]));
-        }
-    }
+    out.as_mut()
+        .par_chunks_mut(3)
+        .zip(src.as_raw().par_chunks(3))
+        .for_each(|(dst, pixel)| {
+            dst[0] = f(pixel[0]);
+            dst[1] = f(pixel[1]);
+            dst[2] = f(pixel[2]);
+        });
     out
 }
 
@@ -123,15 +141,18 @@ pub(crate) fn linear_to_srgb_image(src: &RgbImage) -> RgbImage {
 /// Re-encodes the 3 RGB channels of an `RgbaImage` through a LUT, leaving the
 /// alpha channel untouched. Used to turn a "linear" RGBA buffer into an "sRGB"
 /// RGBA buffer after rendering.
-pub(crate) fn map_rgba_image_rgb<F: Fn(u8) -> u8>(src: &RgbaImage, f: F) -> RgbaImage {
+pub(crate) fn map_rgba_image_rgb<F: Fn(u8) -> u8 + Sync>(src: &RgbaImage, f: F) -> RgbaImage {
     let (w, h) = src.dimensions();
     let mut out = RgbaImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let p = src.get_pixel(x, y);
-            out.put_pixel(x, y, Rgba([f(p[0]), f(p[1]), f(p[2]), p[3]]));
-        }
-    }
+    out.as_mut()
+        .par_chunks_mut(4)
+        .zip(src.as_raw().par_chunks(4))
+        .for_each(|(dst, pixel)| {
+            dst[0] = f(pixel[0]);
+            dst[1] = f(pixel[1]);
+            dst[2] = f(pixel[2]);
+            dst[3] = pixel[3];
+        });
     out
 }
 
@@ -189,5 +210,92 @@ mod tests {
         let srgb = linear_to_srgb_u8(128);
         assert!(srgb > 150, "128 lin→sRGB doit être plus clair, got {srgb}");
         assert!(srgb < 220, "mais pas trop, got {srgb}");
+    }
+
+    #[test]
+    fn srgb_to_linear_f32_lut_matches_the_formula() {
+        for v in 0..=255u8 {
+            let s = v as f32 / 255.0;
+            let expected = if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            };
+            assert_eq!(srgb_to_linear_f32(v).to_bits(), expected.to_bits(), "{v}");
+        }
+    }
+
+    /// The parallel raw-buffer mappings must match the historical sequential
+    /// `get_pixel`/`put_pixel` loops bit for bit.
+    #[test]
+    fn parallel_maps_match_the_sequential_reference() {
+        let rgb = RgbImage::from_fn(73, 41, |x, y| {
+            image::Rgb([
+                (x * 7 + y * 3) as u8,
+                (y * 11 + x * 5) as u8,
+                ((x ^ y) * 13) as u8,
+            ])
+        });
+        for f in [srgb_to_linear_u8, linear_to_srgb_u8] {
+            let mut reference = RgbImage::new(rgb.width(), rgb.height());
+            for y in 0..rgb.height() {
+                for x in 0..rgb.width() {
+                    let p = rgb.get_pixel(x, y);
+                    reference.put_pixel(x, y, image::Rgb([f(p[0]), f(p[1]), f(p[2])]));
+                }
+            }
+            assert_eq!(map_image(&rgb, f).as_raw(), reference.as_raw());
+        }
+
+        let f32_reference = image::Rgb32FImage::from_fn(rgb.width(), rgb.height(), |x, y| {
+            let p = rgb.get_pixel(x, y);
+            image::Rgb([
+                srgb_to_linear_f32(p[0]),
+                srgb_to_linear_f32(p[1]),
+                srgb_to_linear_f32(p[2]),
+            ])
+        });
+        let f32_actual = srgb_to_linear_f32_image(&rgb);
+        assert_eq!(
+            f32_actual
+                .as_raw()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            f32_reference
+                .as_raw()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        );
+
+        let rgba = RgbaImage::from_fn(37, 29, |x, y| {
+            image::Rgba([
+                (x * 5 + y) as u8,
+                (y * 9 + x) as u8,
+                ((x + y) * 3) as u8,
+                (x * 17 + y * 3) as u8,
+            ])
+        });
+        let mut rgba_reference = RgbaImage::new(rgba.width(), rgba.height());
+        for y in 0..rgba.height() {
+            for x in 0..rgba.width() {
+                let p = rgba.get_pixel(x, y);
+                rgba_reference.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([
+                        linear_to_srgb_u8(p[0]),
+                        linear_to_srgb_u8(p[1]),
+                        linear_to_srgb_u8(p[2]),
+                        p[3],
+                    ]),
+                );
+            }
+        }
+        assert_eq!(
+            map_rgba_image_rgb(&rgba, linear_to_srgb_u8).as_raw(),
+            rgba_reference.as_raw()
+        );
     }
 }

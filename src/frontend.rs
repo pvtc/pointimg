@@ -10,6 +10,7 @@
 
 use crate::filter::{self, FilterParams};
 use image::{RgbImage, RgbaImage};
+use rayon::prelude::*;
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -177,6 +178,22 @@ pub fn setting_applies(p: &FilterParams, setting: Setting) -> bool {
         Setting::PolygonOptions => {
             matches!(p.dot_shape, filter::DotShape::RegularPolygon { .. })
         }
+    }
+}
+
+/// Ensures that selecting the Halftone algorithm always carries an ink mode.
+///
+/// Both interfaces force `HalftoneMode::Cmyk` (the classic rosette) when the
+/// user picks Halftone while no mode has been chosen yet; without it the
+/// pipeline rejects the settings with "l'algorithme Halftone nécessite un mode
+/// cmyk ou dominant". An existing mode (CMJN or dominant) is left untouched.
+pub fn ensure_halftone_mode(params: &mut FilterParams) {
+    if params.algorithm == filter::Algorithm::Halftone
+        && params.halftone == filter::HalftoneMode::Off
+    {
+        params.halftone = filter::HalftoneMode::Cmyk {
+            angles: [15.0, 75.0, 0.0, 45.0],
+        };
     }
 }
 
@@ -765,12 +782,17 @@ pub fn ensure_toml_extension(path: PathBuf) -> PathBuf {
 
 /// True when the output format (deduced from the extension) preserves alpha.
 pub fn extension_preserves_alpha(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(preserves_alpha_extension)
+}
+
+/// Single list of the alpha-capable extensions, shared by the path-based
+/// check and the in-memory encoder so the two cannot diverge.
+fn preserves_alpha_extension(extension: &str) -> bool {
     matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("png" | "webp" | "tif" | "tiff" | "avif")
+        extension.to_ascii_lowercase().as_str(),
+        "png" | "webp" | "tif" | "tiff" | "avif"
     )
 }
 
@@ -778,27 +800,54 @@ pub fn extension_preserves_alpha(path: &Path) -> bool {
 
 /// Composites an RGBA image on an opaque background (formats without alpha:
 /// JPEG, BMP). Rounds instead of truncating, like the CLI's compositing.
+///
+/// Every pixel is independent: processed in parallel on the raw buffers,
+/// with the exact same per-pixel formula (bit-for-bit identical result).
 pub fn flatten_rgba_on_bg(img: &RgbaImage, bg: [u8; 3]) -> RgbImage {
     let (w, h) = img.dimensions();
-    RgbImage::from_fn(w, h, |x, y| {
-        let p = img.get_pixel(x, y);
-        let a = p[3] as f32 / 255.0;
-        let inv = 1.0 - a;
-        image::Rgb([
-            (p[0] as f32 * a + bg[0] as f32 * inv).round() as u8,
-            (p[1] as f32 * a + bg[1] as f32 * inv).round() as u8,
-            (p[2] as f32 * a + bg[2] as f32 * inv).round() as u8,
-        ])
-    })
+    let mut out = RgbImage::new(w, h);
+    out.as_mut()
+        .par_chunks_mut(3)
+        .zip(img.as_raw().par_chunks(4))
+        .for_each(|(dst, p)| {
+            let a = p[3] as f32 / 255.0;
+            let inv = 1.0 - a;
+            dst[0] = (p[0] as f32 * a + bg[0] as f32 * inv).round() as u8;
+            dst[1] = (p[1] as f32 * a + bg[1] as f32 * inv).round() as u8;
+            dst[2] = (p[2] as f32 * a + bg[2] as f32 * inv).round() as u8;
+        });
+    out
 }
 
 /// Converts an `RgbImage` into an opaque `RgbaImage` (alpha = 255 everywhere).
 pub fn rgb_to_rgba_opaque(img: &RgbImage) -> RgbaImage {
     let (w, h) = img.dimensions();
     let mut out = RgbaImage::new(w, h);
-    for (x, y, p) in img.enumerate_pixels() {
-        out.put_pixel(x, y, image::Rgba([p[0], p[1], p[2], 255]));
-    }
+    out.as_mut()
+        .par_chunks_mut(4)
+        .zip(img.as_raw().par_chunks(3))
+        .for_each(|(dst, p)| {
+            dst[0] = p[0];
+            dst[1] = p[1];
+            dst[2] = p[2];
+            dst[3] = 255;
+        });
+    out
+}
+
+/// Drops the alpha channel of an `RgbaImage` without a full `DynamicImage`
+/// round trip (used by the non-alpha encoders).
+fn rgba_to_rgb(img: &RgbaImage) -> RgbImage {
+    let (w, h) = img.dimensions();
+    let mut out = RgbImage::new(w, h);
+    out.as_mut()
+        .par_chunks_mut(3)
+        .zip(img.as_raw().par_chunks(4))
+        .for_each(|(dst, p)| {
+            dst[0] = p[0];
+            dst[1] = p[1];
+            dst[2] = p[2];
+        });
     out
 }
 
@@ -1089,9 +1138,7 @@ pub fn encode_rgba_extension(
     } else if transparent {
         flatten_rgba_on_bg(img, bg).write_to(&mut cursor, format)?;
     } else {
-        image::DynamicImage::ImageRgba8(img.clone())
-            .to_rgb8()
-            .write_to(&mut cursor, format)?;
+        rgba_to_rgb(img).write_to(&mut cursor, format)?;
     }
     Ok(buffer)
 }
@@ -1117,10 +1164,7 @@ fn format_preserves_alpha(extension: &str) -> bool {
     // `image_format` lowercases the extension; this predicate must agree with
     // it, otherwise `photo.PNG` is encoded as a PNG and silently flattened
     // onto the background (losing transparency).
-    matches!(
-        extension.to_ascii_lowercase().as_str(),
-        "png" | "webp" | "tif" | "tiff" | "avif"
-    )
+    preserves_alpha_extension(extension)
 }
 
 /// Serializes `params` as TOML and writes it atomically.
@@ -1266,6 +1310,43 @@ mod tests {
     /// The policy used by both GUIs to grey out irrelevant controls. An
     /// exhaustive expectation table makes adding an algorithm a deliberate
     /// decision rather than a silently relevant/wrong widget.
+    #[test]
+    fn selecting_halftone_gets_the_classic_cmyk_mode() {
+        let mut params = FilterParams {
+            algorithm: filter::Algorithm::Halftone,
+            ..FilterParams::default()
+        };
+        assert_eq!(params.halftone, filter::HalftoneMode::Off);
+        ensure_halftone_mode(&mut params);
+        assert_eq!(
+            params.halftone,
+            filter::HalftoneMode::Cmyk {
+                angles: [15.0, 75.0, 0.0, 45.0]
+            }
+        );
+
+        // An existing dominant mode is kept, and other algorithms are untouched.
+        let mut dominant = FilterParams {
+            algorithm: filter::Algorithm::Halftone,
+            halftone: filter::HalftoneMode::Dominant {
+                n: 4,
+                base_angle_deg: 10.0,
+            },
+            ..FilterParams::default()
+        };
+        ensure_halftone_mode(&mut dominant);
+        assert_eq!(
+            dominant.halftone,
+            filter::HalftoneMode::Dominant {
+                n: 4,
+                base_angle_deg: 10.0
+            }
+        );
+        let mut voronoi = FilterParams::default();
+        ensure_halftone_mode(&mut voronoi);
+        assert_eq!(voronoi.halftone, filter::HalftoneMode::Off);
+    }
+
     #[test]
     fn la_pertinence_des_reglages_suit_lalgorithme() {
         use filter::{Algorithm, DotShape, Screening};
@@ -1525,6 +1606,64 @@ mod tests {
         // Red at 50% on white → light pink, never truncated downwards.
         assert_eq!(flat.get_pixel(0, 0)[0], 255);
         assert!(flat.get_pixel(0, 0)[1] >= 127);
+    }
+
+    /// The parallel raw-buffer conversions must match the per-pixel formulas
+    /// bit for bit, and the two alpha predicates must stay in sync.
+    #[test]
+    fn raw_image_conversions_match_the_per_pixel_reference() {
+        use image::{Rgb, Rgba};
+
+        let rgba = RgbaImage::from_fn(53, 31, |x, y| {
+            Rgba([
+                (x * 7 + y * 3) as u8,
+                (y * 11 + x) as u8,
+                ((x ^ y) * 5) as u8,
+                ((x * 13 + y * 17) % 256) as u8,
+            ])
+        });
+        let bg = [19u8, 140, 233];
+        let reference_flat = RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let p = rgba.get_pixel(x, y);
+            let a = p[3] as f32 / 255.0;
+            let inv = 1.0 - a;
+            Rgb([
+                (p[0] as f32 * a + bg[0] as f32 * inv).round() as u8,
+                (p[1] as f32 * a + bg[1] as f32 * inv).round() as u8,
+                (p[2] as f32 * a + bg[2] as f32 * inv).round() as u8,
+            ])
+        });
+        assert_eq!(
+            flatten_rgba_on_bg(&rgba, bg).as_raw(),
+            reference_flat.as_raw()
+        );
+
+        let reference_rgb = RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let p = rgba.get_pixel(x, y);
+            Rgb([p[0], p[1], p[2]])
+        });
+        assert_eq!(rgba_to_rgb(&rgba).as_raw(), reference_rgb.as_raw());
+
+        let reference_rgba =
+            RgbaImage::from_fn(reference_rgb.width(), reference_rgb.height(), |x, y| {
+                let p = reference_rgb.get_pixel(x, y);
+                Rgba([p[0], p[1], p[2], 255])
+            });
+        assert_eq!(
+            rgb_to_rgba_opaque(&reference_rgb).as_raw(),
+            reference_rgba.as_raw()
+        );
+
+        for extension in [
+            "png", "PNG", "webp", "WEBP", "tif", "TIFF", "avif", "jpg", "jpeg", "bmp", "gif", "",
+        ] {
+            let path = std::path::PathBuf::from(format!("out.{extension}"));
+            assert_eq!(
+                extension_preserves_alpha(&path),
+                format_preserves_alpha(extension),
+                "{extension}"
+            );
+        }
     }
 
     #[test]
