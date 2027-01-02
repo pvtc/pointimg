@@ -104,6 +104,8 @@ pub(crate) fn build_dots_from_seeds(
     let k = seeds.len();
 
     let grid = SeedGrid::new(seeds, width, height);
+    let raw = src.as_raw();
+    let stride = width as usize * 3;
 
     // Parallel accumulation: every thread accumulates its own partial vectors
     let (sum_r, sum_g, sum_b, sum_d, counts) = (0..height)
@@ -119,15 +121,24 @@ pub(crate) fn build_dots_from_seeds(
                 )
             },
             |(mut sr, mut sg, mut sb, mut sd, mut cnt), py| {
-                for px in 0..width {
+                let row_start = py as usize * stride;
+                let row = &raw[row_start..row_start + stride];
+                let density_row =
+                    &density[py as usize * width as usize..(py as usize + 1) * width as usize];
+                for (px, (p, &d)) in row
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(density_row.iter())
+                    .enumerate()
+                {
                     let fx = px as f32 + 0.5;
                     let fy = py as f32 + 0.5;
                     let best = grid.nearest(fx, fy, seeds);
-                    let p = src.get_pixel(px, py);
                     sr[best] += p[0] as u64;
                     sg[best] += p[1] as u64;
                     sb[best] += p[2] as u64;
-                    sd[best] += density[(py * width + px) as usize] as f64;
+                    sd[best] += d as f64;
                     cnt[best] += 1;
                 }
                 (sr, sg, sb, sd, cnt)

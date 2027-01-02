@@ -66,13 +66,22 @@ pub(crate) fn luminance(r: u8, g: u8, b: u8) -> f32 {
 
 pub(crate) fn pixel_sum(src: &RgbImage, x0: u32, y0: u32, w: u32, h: u32) -> (u64, u64, u64, u64) {
     let (iw, ih) = src.dimensions();
+    let x_end = x0.saturating_add(w).min(iw);
+    let y_end = y0.saturating_add(h).min(ih);
+    if x0 >= x_end || y0 >= y_end {
+        return (0, 0, 0, 0);
+    }
+    let stride = iw as usize * 3;
+    let raw = src.as_raw();
     let (mut sr, mut sg, mut sb, mut n) = (0u64, 0u64, 0u64, 0u64);
-    for py in y0..(y0 + h).min(ih) {
-        for px in x0..(x0 + w).min(iw) {
-            let p = src.get_pixel(px, py);
-            sr += p[0] as u64;
-            sg += p[1] as u64;
-            sb += p[2] as u64;
+    for py in y0..y_end {
+        let row_start = py as usize * stride;
+        let row = &raw[row_start..row_start + stride];
+        for px in x0..x_end {
+            let offset = px as usize * 3;
+            sr += row[offset] as u64;
+            sg += row[offset + 1] as u64;
+            sb += row[offset + 2] as u64;
             n += 1;
         }
     }

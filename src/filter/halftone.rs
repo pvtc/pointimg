@@ -17,6 +17,7 @@ use crate::filter::params::Dot;
 use crate::filter::util::update_centers;
 use anyhow::Result;
 use image::{ImageBuffer, Pixel, Rgb, Rgb32FImage, RgbImage};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -122,22 +123,37 @@ pub(crate) fn dots_halftone_with_cancel(
             separate_dominant(src, *n, *base_angle_deg, cfg.rng_seed, cancel)?
         }
     };
-    let mut out = Vec::new();
-    for channel in channels {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
-        }
-        let dots = match cfg.screening {
-            Screening::Am => {
-                screen_am_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
+    screen_channels(src.width(), src.height(), channels, cfg, cancel)
+}
+
+/// Screens every ink channel in parallel.
+///
+/// Each channel owns its coverage map and writes an independent dot list;
+/// collecting in channel order preserves the historical global dot order.
+fn screen_channels(
+    width: u32,
+    height: u32,
+    channels: Vec<InkChannel>,
+    cfg: &HalftoneConfig,
+    cancel: &AtomicBool,
+) -> Result<Vec<Dot>> {
+    let screened: Vec<Vec<Dot>> = channels
+        .into_par_iter()
+        .map(|channel| -> Result<Vec<Dot>> {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled());
             }
-            Screening::Fm => {
-                screen_fm_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
+            match cfg.screening {
+                Screening::Am => {
+                    screen_am_dimensions_with_cancel(width, height, channel, cfg, cancel)
+                }
+                Screening::Fm => {
+                    screen_fm_dimensions_with_cancel(width, height, channel, cfg, cancel)
+                }
             }
-        };
-        out.extend(dots);
-    }
-    Ok(out)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(screened.into_iter().flatten().collect())
 }
 
 /// High-precision CMYK separation for gamma-corrected halftone rendering.
@@ -169,22 +185,7 @@ pub(crate) fn dots_halftone_linear_with_cancel(
         return dots_halftone_with_cancel(&rgb, cfg, cancel);
     };
     let channels = separate_cmyk_linear(src, *angles, cancel)?;
-    let mut out = Vec::new();
-    for channel in channels {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
-        }
-        let dots = match cfg.screening {
-            Screening::Am => {
-                screen_am_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
-            }
-            Screening::Fm => {
-                screen_fm_dimensions_with_cancel(src.width(), src.height(), channel, cfg, cancel)?
-            }
-        };
-        out.extend(dots);
-    }
-    Ok(out)
+    screen_channels(src.width(), src.height(), channels, cfg, cancel)
 }
 
 // ─── CMYK separation ─────────────────────────────────────────────────────────
@@ -224,10 +225,11 @@ fn separate_cmyk_impl<P>(
     src: &ImageBuffer<P, Vec<P::Subpixel>>,
     angles: [f32; 4],
     cancel: &AtomicBool,
-    to_rgb: impl Fn(&P) -> [f32; 3],
+    to_rgb: impl Fn(&P) -> [f32; 3] + Sync,
 ) -> Result<Vec<InkChannel>>
 where
     P: Pixel,
+    P::Subpixel: Sync,
 {
     let (w, h) = src.dimensions();
     let n = (w as usize) * (h as usize);
@@ -237,28 +239,45 @@ where
     let mut y_cov = vec![0u8; n];
     let mut k_cov = vec![0u8; n];
 
-    for (idx, p) in src.pixels().enumerate() {
-        if idx.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+    if w > 0 && h > 0 {
+        let interrupted = AtomicBool::new(false);
+        let channel_count = P::CHANNEL_COUNT as usize;
+        let row_len = w as usize * channel_count;
+        c_cov
+            .par_chunks_mut(w as usize)
+            .zip(m_cov.par_chunks_mut(w as usize))
+            .zip(y_cov.par_chunks_mut(w as usize))
+            .zip(k_cov.par_chunks_mut(w as usize))
+            .zip(src.as_raw().par_chunks(row_len))
+            .for_each(|((((c_row, m_row), y_row), k_row), row)| {
+                if cancel.load(Ordering::Relaxed) || interrupted.load(Ordering::Relaxed) {
+                    interrupted.store(true, Ordering::Relaxed);
+                    return;
+                }
+                for (x, pixel) in row.chunks(channel_count).enumerate() {
+                    let [r, g, b] = to_rgb(P::from_slice(pixel));
+                    let k_inv = r.max(g).max(b);
+                    let k = 1.0 - k_inv; // "natural" black coverage (max RGB)
+                    // `scale` normalizes the CMY components by `1 - k = max(r,g,b)`.
+                    // - On pure black (k = 1.0), CMY is not needed → 0.
+                    // - On a saturated color (cyan = (0,1,1)), max=1 → scale=1.0, and c=1.
+                    //   The previous formula tested `k_inv < 1.0`, which skipped pure cyan.
+                    let scale = if k < 1.0 { 1.0 / k_inv.max(1e-6) } else { 0.0 };
+                    // K already carries the neutral component, so the channel reaching
+                    // max(r,g,b) gives exactly 0 here: min(c,m,y) is always 0 and a second
+                    // "UCR" pass on CMY would be a provable no-op.
+                    let c = ((1.0 - r - k) * scale).clamp(0.0, 1.0);
+                    let m = ((1.0 - g - k) * scale).clamp(0.0, 1.0);
+                    let y = ((1.0 - b - k) * scale).clamp(0.0, 1.0);
+                    c_row[x] = cov_u8(c);
+                    m_row[x] = cov_u8(m);
+                    y_row[x] = cov_u8(y);
+                    k_row[x] = cov_u8(k);
+                }
+            });
+        if interrupted.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let [r, g, b] = to_rgb(p);
-        let k_inv = r.max(g).max(b);
-        let k = 1.0 - k_inv; // "natural" black coverage (max RGB)
-        // `scale` normalizes the CMY components by `1 - k = max(r,g,b)`.
-        // - On pure black (k = 1.0), CMY is not needed → 0.
-        // - On a saturated color (cyan = (0,1,1)), max=1 → scale=1.0, and c=1.
-        //   The previous formula tested `k_inv < 1.0`, which skipped pure cyan.
-        let scale = if k < 1.0 { 1.0 / k_inv.max(1e-6) } else { 0.0 };
-        // K already carries the neutral component, so the channel reaching
-        // max(r,g,b) gives exactly 0 here: min(c,m,y) is always 0 and a second
-        // "UCR" pass on CMY would be a provable no-op.
-        let c = ((1.0 - r - k) * scale).clamp(0.0, 1.0);
-        let m = ((1.0 - g - k) * scale).clamp(0.0, 1.0);
-        let y = ((1.0 - b - k) * scale).clamp(0.0, 1.0);
-        c_cov[idx] = cov_u8(c);
-        m_cov[idx] = cov_u8(m);
-        y_cov[idx] = cov_u8(y);
-        k_cov[idx] = cov_u8(k);
     }
 
     Ok(vec![
@@ -301,11 +320,13 @@ where
 /// `Dominant` mode lying in the screening and not in the hashing.
 fn unique_pixel_colors(src: &RgbImage) -> (Vec<[u8; 3]>, Vec<u32>) {
     use std::collections::HashMap;
+    use std::hash::BuildHasherDefault;
     let n_pixels = (src.width() as usize) * (src.height() as usize);
     let mut unique: Vec<[u8; 3]> = Vec::new();
     let mut mapping: Vec<u32> = Vec::with_capacity(n_pixels);
     // Capacity ceiling: avoids reserving millions of entries at once.
-    let mut index_of = HashMap::with_capacity(n_pixels.min(1 << 16));
+    let mut index_of: HashMap<[u8; 3], u32, BuildHasherDefault<ColorHasher>> =
+        HashMap::with_capacity_and_hasher(n_pixels.min(1 << 16), BuildHasherDefault::default());
     for p in src.pixels() {
         let color = [p[0], p[1], p[2]];
         let idx = *index_of.entry(color).or_insert_with(|| {
@@ -315,6 +336,37 @@ fn unique_pixel_colors(src: &RgbImage) -> (Vec<[u8; 3]>, Vec<u32>) {
         mapping.push(idx);
     }
     (unique, mapping)
+}
+
+/// Small non-cryptographic hasher for the internal pixel-color map.
+///
+/// `HashMap`'s default SipHash costs a significant share of Dominant mode on a
+/// photo with hundreds of thousands of unique colors. The map is private and
+/// keyed by 24-bit RGB values, so FNV-1a is plenty and deterministic.
+#[derive(Default)]
+struct ColorHasher(u64);
+
+impl std::hash::Hasher for ColorHasher {
+    fn finish(&self) -> u64 {
+        if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
 }
 
 /// K-means over a list of unique colors, with per-pixel accumulation in the
@@ -331,6 +383,14 @@ fn compute_dominant_centers_dedup(
     let n_pixels = mapping.len();
     if n_pixels == 0 || n == 0 || n_unique == 0 {
         return Vec::new();
+    }
+    // Number of pixels carrying each unique color. Accumulating over unique
+    // colors weighted by their count gives the same exact sums as walking
+    // every pixel (the values are integers summed in f64, well below 2^53),
+    // in O(unique) instead of O(pixels) per iteration.
+    let mut pixels_per_unique = vec![0u64; n_unique];
+    for &u in mapping {
+        pixels_per_unique[u as usize] += 1;
     }
 
     // Initialization: uniform sampling of the unique colors as centers
@@ -351,18 +411,24 @@ fn compute_dominant_centers_dedup(
             .map(|c| nearest_center(&centers, &[c[0] as f32, c[1] as f32, c[2] as f32]) as u32)
             .collect();
 
-        let (sums, counts) = (0..n_pixels)
+        // All the sums are exact integers in f64, so the parallel reduction
+        // is deterministic whatever the thread split.
+        let (sums, counts) = (0..n_unique)
             .into_par_iter()
             .fold(
                 || (vec![[0f64; 3]; n], vec![0u64; n]),
-                |(mut sums, mut counts), idx| {
-                    let u = mapping[idx] as usize;
-                    let best = best_per_unique[u] as usize;
-                    let c = unique[u];
-                    sums[best][0] += c[0] as f64;
-                    sums[best][1] += c[1] as f64;
-                    sums[best][2] += c[2] as f64;
-                    counts[best] += 1;
+                |(mut sums, mut counts), ui| {
+                    let pixel_count = pixels_per_unique[ui];
+                    if pixel_count == 0 {
+                        return (sums, counts);
+                    }
+                    let best = best_per_unique[ui] as usize;
+                    let c = unique[ui];
+                    let weight = pixel_count as f64;
+                    sums[best][0] += c[0] as f64 * weight;
+                    sums[best][1] += c[1] as f64 * weight;
+                    sums[best][2] += c[2] as f64 * weight;
+                    counts[best] += pixel_count;
                     (sums, counts)
                 },
             )
@@ -870,6 +936,60 @@ mod tests {
                 channels[nonzero[0]].coverage[idx], 255,
                 "une couleur présente dans la source doit avoir une couverture pleine"
             );
+        }
+    }
+
+    #[test]
+    fn parallel_channel_screening_preserves_channel_and_dot_order() {
+        let src = RgbImage::from_fn(29, 23, |x, y| {
+            image::Rgb([(x * 17) as u8, (y * 23) as u8, ((x + y) * 11) as u8])
+        });
+        let angles = [15.0, 75.0, 0.0, 45.0];
+        for screening in [Screening::Am, Screening::Fm] {
+            let mode = HalftoneMode::Cmyk { angles };
+            let cfg = HalftoneConfig {
+                mode: &mode,
+                screening,
+                screen_frequency: 12.0,
+                dot_shape: crate::filter::params::DotShape::Circle,
+                min_radius_ratio: 0.002,
+                max_dot_ratio: 0.85,
+                rng_seed: Some(5),
+            };
+            let cancel = AtomicBool::new(false);
+
+            // Sequential reference: channels in order, each channel's dots in
+            // generation order.
+            let mut reference = Vec::new();
+            for channel in separate_cmyk(&src, angles, &cancel).unwrap() {
+                let dots = match screening {
+                    Screening::Am => screen_am_dimensions(29, 23, channel, &cfg),
+                    Screening::Fm => {
+                        screen_fm_dimensions_with_cancel(29, 23, channel, &cfg, &cancel).unwrap()
+                    }
+                };
+                reference.extend(dots);
+            }
+
+            let actual = screen_channels(
+                29,
+                23,
+                separate_cmyk(&src, angles, &cancel).unwrap(),
+                &cfg,
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(actual.len(), reference.len(), "{screening:?}");
+            for (actual, expected) in actual.iter().zip(&reference) {
+                assert_eq!(actual.x.to_bits(), expected.x.to_bits(), "{screening:?}");
+                assert_eq!(actual.y.to_bits(), expected.y.to_bits(), "{screening:?}");
+                assert_eq!(
+                    actual.radius.to_bits(),
+                    expected.radius.to_bits(),
+                    "{screening:?}"
+                );
+                assert_eq!(actual.color, expected.color, "{screening:?}");
+            }
         }
     }
 

@@ -14,11 +14,17 @@ pub(crate) fn zone_density(
     img_w: u32,
     img_h: u32,
 ) -> f32 {
+    let x_end = x0.saturating_add(w).min(img_w);
+    let y_end = y0.saturating_add(h).min(img_h);
+    if x0 >= x_end || y0 >= y_end {
+        return 1.0;
+    }
     let mut sum = 0.0f32;
     let mut n = 0u32;
-    for py in y0..(y0 + h).min(img_h) {
-        for px in x0..(x0 + w).min(img_w) {
-            sum += density[(py * img_w + px) as usize];
+    for py in y0..y_end {
+        let row_start = py as usize * img_w as usize;
+        for px in x0..x_end {
+            sum += density[row_start + px as usize];
             n += 1;
         }
     }
